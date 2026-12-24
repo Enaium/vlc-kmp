@@ -619,6 +619,61 @@ __attribute__((weak)) int _set_errno(int value) {
 __attribute__((weak)) int (*__imp__getc_nolock)(void *) = _getc_nolock;
 __attribute__((weak)) int (*__imp__putc_nolock)(int, void *) = _putc_nolock;
 __attribute__((weak)) int (*__imp__set_errno)(int) = _set_errno;
+
+/*
+ * Newer VLC contrib winpthread headers route timed calls through the
+ * *64 time entry points, but Kotlin/Native's bundled winpthread library only
+ * exports the unsuffixed 64-bit time_t variants. On x86_64 Windows their
+ * timespec layouts match, so weak forwarding is sufficient.
+ */
+extern int clock_gettime(int, void *);
+extern int clock_settime(int, const void *);
+extern int clock_getres(int, void *);
+extern int clock_nanosleep(int, int, const void *, void *);
+extern int nanosleep(const void *, void *);
+extern int pthread_cond_timedwait(void *, void *, const void *);
+extern int pthread_cond_timedwait_relative_np(void *, void *, const void *);
+extern int pthread_mutex_timedlock(void *, const void *);
+extern int pthread_rwlock_timedrdlock(void *, const void *);
+extern int pthread_rwlock_timedwrlock(void *, const void *);
+
+__attribute__((weak)) int clock_gettime64(int clockid, void *tp) {
+    return clock_gettime(clockid, tp);
+}
+__attribute__((weak)) int clock_settime64(int clockid, const void *tp) {
+    return clock_settime(clockid, tp);
+}
+__attribute__((weak)) int clock_getres64(int clockid, void *res) {
+    return clock_getres(clockid, res);
+}
+__attribute__((weak)) int clock_nanosleep64(int clockid, int flags, const void *request, void *remain) {
+    return clock_nanosleep(clockid, flags, request, remain);
+}
+__attribute__((weak)) int nanosleep64(const void *request, void *remain) {
+    return nanosleep(request, remain);
+}
+__attribute__((weak)) int pthread_cond_timedwait64(void *cond, void *mutex, const void *abstime) {
+    return pthread_cond_timedwait(cond, mutex, abstime);
+}
+__attribute__((weak)) int pthread_cond_timedwait64_relative_np(void *cond, void *mutex, const void *abstime) {
+    return pthread_cond_timedwait_relative_np(cond, mutex, abstime);
+}
+__attribute__((weak)) int pthread_mutex_timedlock64(void *mutex, const void *abstime) {
+    return pthread_mutex_timedlock(mutex, abstime);
+}
+__attribute__((weak)) int pthread_rwlock_timedrdlock64(void *rwlock, const void *abstime) {
+    return pthread_rwlock_timedrdlock(rwlock, abstime);
+}
+__attribute__((weak)) int pthread_rwlock_timedwrlock64(void *rwlock, const void *abstime) {
+    return pthread_rwlock_timedwrlock(rwlock, abstime);
+}
+/* C11 timespec_get maps to the UCRT _timespec64_get entry point. */
+int _timespec64_get(void *ts, int base) {
+    if (base != 1) {
+        return 0;
+    }
+    return clock_gettime(0, ts) == 0 ? base : 0;
+}
 EOF
     fi
     if [ "$TARGET_OS" = "linux" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
