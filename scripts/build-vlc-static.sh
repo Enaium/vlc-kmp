@@ -341,6 +341,10 @@ else
             # Build VLC's own tdestroy fallback; K/N's older MinGW runtime
             # does not export tdestroy from msvcrt/libmingwex.
             export ac_cv_func_tdestroy=no
+            # MSYS2's iconv import library is not part of Kotlin/Native's
+            # MinGW sysroot (or the JNI link line); use VLC's fallback paths.
+            export am_cv_func_iconv=no
+            export am_cv_lib_iconv=no
         fi
         if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
             export BUILDCC="${BUILDCC:-$CC}"
