@@ -87,7 +87,9 @@ abstract class GenerateVlcDefTask : DefaultTask() {
             appendLine("package = cn.enaium.vlc.cinterop")
             appendLine("compilerOpts = -DVLC_KMP_CINTEROP=1")
             appendLine("staticLibraries = ${VlcStatic.ARCHIVE_NAME}")
-            appendLine("libraryPaths = ${dir.absolutePath}")
+            // Def files use Java properties escaping: a Windows backslash would
+            // be consumed before cinterop sees the path (D:\v -> D:v).
+            appendLine("libraryPaths = ${dir.absolutePath.replace('\\', '/')}")
             if (linkerOpts.isNotEmpty()) {
                 appendLine("linkerOpts = $linkerOpts")
             }
