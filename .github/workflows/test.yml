@@ -340,7 +340,7 @@ jobs:
         with:
           path: |
             D:/v/.contrib-built
-            D:/v/contrib-prefix
+            D:/v/contrib
             D:/v/vlc-prefix
             D:/v/cmake
             D:/v/linker-options.txt
@@ -395,7 +395,7 @@ jobs:
         with:
           path: |
             D:/v/.contrib-built
-            D:/v/contrib-prefix
+            D:/v/contrib
             D:/v/vlc-prefix
             D:/v/cmake
             D:/v/linker-options.txt
@@ -411,7 +411,8 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          find "$GITHUB_WORKSPACE" -maxdepth 3 -name 'hs_err_pid*.log' -print -exec cat {} \; || true
+          find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'hs_err_pid*.log' -print -exec cat {} \; || true
+          find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'vlc-jvm-test.log' -print -exec tail -200 {} \; || true
           find "$GITHUB_WORKSPACE/vlc-kmp/build/test-results" -type f -maxdepth 4 -print -exec cat {} \; 2>/dev/null | tail -200 || true
 
   test-android:

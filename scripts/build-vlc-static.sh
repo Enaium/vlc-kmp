@@ -784,7 +784,7 @@ printf '%s\n' \
 find "$CONTRIB_PREFIX/lib" -maxdepth 1 -name '*.a' -type f | sort | while IFS= read -r lib; do
     if [ "$TARGET_OS" = "windows" ]; then
         case "$lib" in
-            *winpthread*) continue ;;
+            *pthread*) continue ;;
         esac
     fi
     printf '%s\n' "$lib"
@@ -863,6 +863,9 @@ else
     )
     CMAKE_TOKENS=("-Wl,-u,vlc_static_modules")
     CMAKE_TOKENS+=("${LINK_TOKENS[@]:2}")
+    # Threading comes from the MSYS2 runtime matching the compiler headers;
+    # link its static archive so the JNI DLL stays self-contained.
+    CMAKE_TOKENS+=("-Wl,-Bstatic" "-Wl,--whole-archive" "-lwinpthread" "-Wl,--no-whole-archive" "-Wl,-Bdynamic")
 fi
 
 # The linker options are consumed directly by Kotlin/Native's ld invocation.

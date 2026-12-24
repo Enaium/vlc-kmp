@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertDoesNotThrow
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -37,6 +38,12 @@ class VlcJvmTest {
         // module_unneed() path in the test JVM.
         if (System.getProperty("os.name").orEmpty().lowercase().contains("mac")) {
             add("--no-videotoolbox")
+        }
+        if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+            add("--file-logging")
+            add("--logfile=${File("build/vlc-jvm-test.log").absolutePath}")
+            add("--logmode=text")
+            add("--verbose=2")
         }
         addAll(extra)
     }
