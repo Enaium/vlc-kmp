@@ -27,9 +27,11 @@ import kotlin.test.assertTrue
 class VlcJvmTest {
 
     private fun samplePath(): String =
-        checkNotNull(javaClass.getResource("/sample.mp4")) { "sample.mp4 missing from test resources" }
-            .toURI()
-            .path
+        File(
+            checkNotNull(javaClass.getResource("/sample.mp4")) {
+                "sample.mp4 missing from test resources"
+            }.toURI(),
+        ).path
 
     private fun engineOptions(vararg extra: String): List<String> = buildList {
         add("--avcodec-hw=none")
