@@ -320,6 +320,8 @@ jobs:
   test-windows:
     name: Test Windows
     runs-on: windows-latest
+    env:
+      VLC_STATIC_DIR: D:/v
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
