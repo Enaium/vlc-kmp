@@ -1,0 +1,466 @@
+name: Test
+
+"on":
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Builds each target on a runner that can produce its static libVLC archive,
+# publishes the artifacts to the local Maven repository and runs the platform
+# tests. Everything is statically compiled from the pinned VLC submodule; no
+# system libVLC installation is required.
+#
+#   macOS ARM64       -> metadata + jvm + macOS ARM64 + js/wasmJs klibs,
+#                        darwin-aarch64 JNI, JVM/native tests, player
+#   macOS x64         -> macOS x64 klib + darwin-x86_64 JNI, JVM/native tests
+#   Linux x64         -> linuxX64 + mingwX64 klibs, linux-x86_64 JNI,
+#                        JVM/native tests, MinGW link check, player
+#   Linux arm64       -> linuxArm64 klib + linux-aarch64 JNI, JVM/native tests
+#   Windows           -> windows-x86_64 JNI, mingwX64 compile/link, JVM tests
+#   Android           -> four androidNative klibs, Android AAR + example APK
+#   Web               -> js/wasmJs klibs, browser player and npm package staging
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos:
+    name: Test macOS ARM64
+    runs-on: macos-15
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools
+        run: brew install autoconf automake libtool pkg-config bison flex gettext meson nasm cmake ninja
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish macOS ARM64 artifacts to Maven Local
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
+          :vlc-kmp:publishKotlinMultiplatformPublicationToMavenLocal
+          :vlc-kmp:publishJvmPublicationToMavenLocal
+          :vlc-kmp:publishMacosArm64PublicationToMavenLocal
+          :vlc-kmp:publishJsPublicationToMavenLocal
+          :vlc-kmp:publishWasmJsPublicationToMavenLocal
+          :jni-jvm-darwin-aarch64:publishToMavenLocal
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:jvmTest
+
+      - name: Run native tests (macosArm64)
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:macosArm64Test
+
+      - name: Run the player example (JVM, headless)
+        run: >
+          SDL_VIDEO_DRIVER=dummy ./gradlew --no-daemon --stacktrace
+          :examples:player:jvmRun
+          --args="--no-audio --frames 120 --file $GITHUB_WORKSPACE/examples/player/src/commonMain/resources/sample.mp4"
+
+      - name: Build and run the player example (macosArm64, headless)
+        run: |
+          ./gradlew --no-daemon --stacktrace :examples:player:linkDebugExecutableMacosArm64
+          SDL_VIDEO_DRIVER=dummy VLC_KMP_FRAMES=120 VLC_KMP_NO_AUDIO=1 \
+            VLC_KMP_FILE="$GITHUB_WORKSPACE/examples/player/src/commonMain/resources/sample.mp4" \
+            ./examples/player/build/bin/macosArm64/debugExecutable/player.kexe
+
+      - name: Upload macOS test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-test-reports
+          path: |
+            vlc-kmp/build/reports/tests/**
+            vlc-kmp/build/test-results/**
+            examples/player/build/reports/tests/**
+          if-no-files-found: ignore
+
+  test-macos-intel:
+    name: Test macOS x64
+    runs-on: macos-15-intel
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools
+        run: brew install autoconf automake libtool pkg-config bison flex gettext meson nasm cmake ninja
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish macOS x64 artifacts to Maven Local
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
+          :vlc-kmp:publishMacosX64PublicationToMavenLocal
+          :jni-jvm-darwin-x86_64:publishToMavenLocal
+
+      - name: Run JVM and native x64 tests
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:jvmTest :vlc-kmp:macosX64Test
+
+      - name: Upload macOS x64 test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-test-reports
+          path: |
+            vlc-kmp/build/reports/tests/**
+            vlc-kmp/build/test-results/**
+          if-no-files-found: ignore
+
+  test-linux:
+    name: Test Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools and cross compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential autoconf automake libtool pkg-config bison flex \
+            gettext git make cmake ninja-build meson nasm curl tar patch python3 \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish Linux x64 and MinGW artifacts to Maven Local
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
+          :vlc-kmp:publishLinuxX64PublicationToMavenLocal
+          :vlc-kmp:publishMingwX64PublicationToMavenLocal
+          :jni-jvm-linux-x86_64:publishToMavenLocal
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:jvmTest
+
+      - name: Run native tests (linuxX64)
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:linuxX64Test
+
+      - name: Link the cross-compiled MinGW test
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:linkDebugTestMingwX64
+
+      - name: Run the player example (JVM, headless)
+        run: >
+          SDL_VIDEO_DRIVER=dummy ./gradlew --no-daemon --stacktrace
+          :examples:player:jvmRun
+          --args="--no-audio --frames 120 --file $GITHUB_WORKSPACE/examples/player/src/commonMain/resources/sample.mp4"
+
+      - name: Build and run the player example (linuxX64, headless)
+        run: |
+          ./gradlew --no-daemon --stacktrace :examples:player:linkDebugExecutableLinuxX64
+          SDL_VIDEO_DRIVER=dummy VLC_KMP_FRAMES=120 VLC_KMP_NO_AUDIO=1 \
+            VLC_KMP_FILE="$GITHUB_WORKSPACE/examples/player/src/commonMain/resources/sample.mp4" \
+            ./examples/player/build/bin/linuxX64/debugExecutable/player.kexe
+
+      - name: Upload Linux test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-reports
+          path: |
+            vlc-kmp/build/reports/tests/**
+            vlc-kmp/build/test-results/**
+            examples/player/build/reports/tests/**
+          if-no-files-found: ignore
+
+  test-linux-arm64:
+    name: Test Linux arm64
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential autoconf automake libtool pkg-config bison flex \
+            gettext git make cmake ninja-build meson nasm curl tar patch python3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish Linux arm64 artifacts to Maven Local
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
+          :vlc-kmp:publishLinuxArm64PublicationToMavenLocal
+          :jni-jvm-linux-aarch64:publishToMavenLocal
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:jvmTest
+
+      - name: Run native tests (linuxArm64)
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:linuxArm64Test
+
+      - name: Build and run the player example (linuxArm64, headless)
+        run: |
+          ./gradlew --no-daemon --stacktrace :examples:player:linkDebugExecutableLinuxArm64
+          SDL_VIDEO_DRIVER=dummy VLC_KMP_FRAMES=120 VLC_KMP_NO_AUDIO=1 \
+            VLC_KMP_FILE="$GITHUB_WORKSPACE/examples/player/src/commonMain/resources/sample.mp4" \
+            ./examples/player/build/bin/linuxArm64/debugExecutable/player.kexe
+
+      - name: Upload Linux arm64 test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64-test-reports
+          path: |
+            vlc-kmp/build/reports/tests/**
+            vlc-kmp/build/test-results/**
+            examples/player/build/reports/tests/**
+          if-no-files-found: ignore
+
+  test-windows:
+    name: Test Windows
+    runs-on: windows-latest
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel git make patch autoconf automake libtool pkgconf
+            bison flex gettext python meson nasm
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          $bytes = [Convert]::FromBase64String(($env:SIGNING_KEY -replace '\s', ''))
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\signing-key.gpg", $bytes)
+
+      - name: Publish Windows JNI artifact to Maven Local
+        shell: msys2 {0}
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -Psigning.keyId="$SIGNING_KEY_ID" \
+            -Psigning.secretKeyRingFile="${{ runner.temp }}\signing-key.gpg" \
+            -Psigning.password="$SIGNING_PASSWORD" \
+            :jni-jvm-windows-x86_64:publishToMavenLocal \
+            :vlc-kmp:compileKotlinMingwX64 \
+            :vlc-kmp:linkDebugTestMingwX64
+
+      - name: Run JVM tests
+        shell: msys2 {0}
+        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:jvmTest
+
+  test-android:
+    name: Test Android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential autoconf automake libtool pkg-config bison flex \
+            gettext git make cmake ninja-build meson nasm curl tar patch python3
+
+      - name: Install Android NDK and platform
+        run: |
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            --install "ndk;27.0.12077973" "platforms;android-36" "platforms;android-37.0" "cmake;3.22.1" >/dev/null
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Compile the four Android native targets
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :vlc-kmp:compileKotlinAndroidNativeArm64
+          :vlc-kmp:compileKotlinAndroidNativeArm32
+          :vlc-kmp:compileKotlinAndroidNativeX64
+          :vlc-kmp:compileKotlinAndroidNativeX86
+
+      - name: Build the Android AAR and player APK
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :android-jvm:assembleRelease
+          :examples:player:android:assembleDebug
+
+  test-web:
+    name: Test Web (js + wasmJs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build the js/wasmJs libraries and player
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :vlc-kmp:compileKotlinJs
+          :vlc-kmp:compileKotlinWasmJs
+          :examples:player:copyWebAssets
+          :examples:player:wasmJsBrowserDistribution
+
+      - name: Stage and validate the npm package
+        run: |
+          ./gradlew --no-daemon --stacktrace :vlc-kmp:assembleWasmNpm
+          cd vlc-kmp/build/npm
+          npm pack --dry-run
+          npm publish --dry-run --access public --tag latest

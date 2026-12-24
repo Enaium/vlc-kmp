@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import platform.posix.R_OK
 import platform.posix.access
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -34,9 +35,35 @@ class VlcNativeTest {
     ).firstOrNull { access(it, R_OK) == 0 }
 
     @Test
+    fun `closed player rejects access`() {
+        val engine = Vlc.create(listOf("--vout=dummy", "--aout=dummy"))
+        val player = engine.createMediaPlayer()
+        player.close()
+        engine.close()
+        assertFailsWith<VlcException> { player.state }
+    }
+
+    @Test
+    fun `default options and closed collections are safe`() {
+        val engine = Vlc.create()
+        val list = engine.createMediaList()
+        val listPlayer = engine.createMediaListPlayer()
+        assertFailsWith<VlcException> { listPlayer.play() }
+        listPlayer.mediaList = list
+        assertFailsWith<VlcException> { listPlayer.mediaList = null }
+        list.close()
+        listPlayer.close()
+        engine.close()
+        assertFailsWith<VlcException> { list.count }
+        assertFailsWith<VlcException> { listPlayer.play() }
+    }
+
+    @Test
     fun `parse tracks and playback advance`() = runBlocking {
         val path = samplePath() ?: return@runBlocking
-        val engine = Vlc.create(listOf("--no-video-title-show", "--aout=dummy", "--avcodec-hw=none"))
+        val engine = Vlc.create(
+            listOf("--no-video-title-show", "--aout=dummy", "--avcodec-hw=none", "--no-videotoolbox"),
+        )
         val media = engine.createMedia(path)
         val player = engine.createMediaPlayer()
         val firstFrameWidth = kotlinx.atomicfu.atomic(0)

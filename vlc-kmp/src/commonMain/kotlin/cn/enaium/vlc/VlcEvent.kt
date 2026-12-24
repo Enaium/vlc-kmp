@@ -38,6 +38,8 @@ sealed class VlcEvent {
     data class PlayerChapterChanged(val chapter: Int) : VlcEvent()
     data class PlayerLengthChanged(val length: Long) : VlcEvent()
     data class PlayerVout(val count: Int) : VlcEvent()
+
+    /** [volume] uses the same 0..100 scale as [VlcMediaPlayer.volume]. */
     data class PlayerAudioVolume(val volume: Int) : VlcEvent()
     data class PlayerMuted(val muted: Boolean) : VlcEvent()
     data class PlayerEsAdded(val type: VlcTrackType, val id: Int) : VlcEvent()

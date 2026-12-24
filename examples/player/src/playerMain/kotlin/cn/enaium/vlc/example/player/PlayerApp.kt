@@ -91,6 +91,7 @@ class PlayerApp(
     private lateinit var backend: ImGuiSdlRendererBackend
     private lateinit var engine: VlcEngine
     private lateinit var player: VlcMediaPlayer
+    private val ownsEngine = providedEngine == null
 
     private var media: VlcMedia? = null
     private var texture: SDLTexture? = null
@@ -372,8 +373,9 @@ class PlayerApp(
     }
 
     private fun togglePlayback(paused: Boolean) {
-        val ended = player.state == VlcState.Ended ||
-            (player.duration > 0 && player.time >= player.duration - 50)
+        // A paused player close to the end is not an ended player. Checking the
+        // state avoids restarting from zero when the user pauses near the tail.
+        val ended = player.state == VlcState.Ended
         if (ended) {
             // libVLC ignores play() in the Ended state, and setting time there
             // only moves the reported slider. Stop first so the next play()
@@ -462,7 +464,7 @@ class PlayerApp(
         textureId = null
         runCatching { player.close() }
         runCatching { media?.close() }
-        runCatching { engine.close() }
+        if (ownsEngine) runCatching { engine.close() }
         backend.close()
         ImGui.destroyContext(context)
         renderer.close()

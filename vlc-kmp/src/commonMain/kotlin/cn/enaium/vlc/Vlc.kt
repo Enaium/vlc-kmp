@@ -130,6 +130,9 @@ interface VlcMediaPlayer : AutoCloseable {
      * Requests software-decoded frames. libVLC negotiates the frame size with
      * its video output (RV32); call before [play]. The sink is invoked on a
      * libVLC thread and the pixel array is reused.
+     *
+     * Hardware decoders may not feed the vmem output on every platform; pass
+     * `--avcodec-hw=none` to [Vlc.create] when frames do not arrive.
      */
     fun setVideoSink(sink: VlcVideoSink): Boolean
 
@@ -157,6 +160,7 @@ interface VlcMediaList : AutoCloseable {
 
     fun add(media: VlcMedia)
 
+    /** Inserts at [index] in `0..count`; other indices throw [VlcException]. */
     fun insert(index: Int, media: VlcMedia)
 
     fun remove(index: Int)
@@ -169,8 +173,18 @@ interface VlcMediaList : AutoCloseable {
 }
 
 interface VlcMediaListPlayer : AutoCloseable {
+    /**
+     * The list to play. The getter is null until a list is assigned; assigning
+     * null is rejected because libVLC requires a list at this point.
+     */
     var mediaList: VlcMediaList?
+
+    /**
+     * Optional player override. The getter is null when libVLC's internal
+     * player is used; assigning null is rejected.
+     */
     var mediaPlayer: VlcMediaPlayer?
+
     var playbackMode: VlcPlaybackMode
 
     fun play()

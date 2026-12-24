@@ -15,43 +15,46 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
 /**
- * Loads the bundled `libvlc_jni` for the host OS/architecture from the
- * matching `vlc-kmp-jni-jvm-*` artifact.
+ * Loads the host-specific `libvlc_jni` from the matching
+ * `vlc-kmp-jni-jvm-*` artifact.
  *
- * Falls back to `System.loadLibrary("vlc_jni")` (Android, or a developer build
- * with `-Djava.library.path`). The bridge itself locates libvlc at runtime.
+ * On desktop the JNI shared library is self-contained: its libvlc, libvlccore,
+ * plugins and static third-party dependencies are linked into it, so no
+ * runtime archive is extracted or configured. Android loads the `libvlc_jni`
+ * packaged in the AAR's jniLibs directory.
  */
 internal object NativeLoader {
     private const val LIB_NAME = "vlc_jni"
     private const val RESOURCE_BASE = "/cn/enaium/vlc/native"
 
     fun load() {
-        // Android packages libvlc_jni.so in the APK's jniLibs; there is no
-        // classpath resource lookup. SDLActivity or this fallback loads it.
-        if (System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)) {
+        if (isAndroid()) {
             System.loadLibrary(LIB_NAME)
             return
         }
+        val classifier = detectClassifier()
         val resourceError = try {
-            loadFromResources()
+            loadFromResources(classifier)
             null
         } catch (e: UnsatisfiedLinkError) {
             e
         }
-        if (resourceError == null) return
-
-        try {
-            System.loadLibrary(LIB_NAME)
-        } catch (e: UnsatisfiedLinkError) {
-            throw UnsatisfiedLinkError(
-                "Unable to load $LIB_NAME: ${resourceError.message} " +
-                    "and System.loadLibrary(\"$LIB_NAME\") failed: ${e.message}",
-            )
+        if (resourceError != null) {
+            try {
+                System.loadLibrary(LIB_NAME)
+            } catch (e: UnsatisfiedLinkError) {
+                throw UnsatisfiedLinkError(
+                    "Unable to load $LIB_NAME: ${resourceError.message} " +
+                        "and System.loadLibrary(\"$LIB_NAME\") failed: ${e.message}",
+                )
+            }
         }
     }
 
-    private fun loadFromResources() {
-        val classifier = detectClassifier()
+    private fun isAndroid(): Boolean =
+        System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)
+
+    private fun loadFromResources(classifier: String) {
         val prefix = if (classifier.startsWith("windows")) "" else "lib"
         val libFile = "$prefix$LIB_NAME.${libExtension()}"
         val resourcePath = "$RESOURCE_BASE/$classifier/$libFile"

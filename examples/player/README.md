@@ -17,9 +17,9 @@ the window only changes the destination rectangle, not the frame stride.
 SDL_VIDEO_DRIVER=dummy ./gradlew :examples:player:jvmRun --args="--no-audio --frames 120"
 ```
 
-libVLC is located at runtime by the JNI bridge (`/Applications/VLC.app` on
-macOS, `libvlc.so` on Linux, the VLC install on Windows). Override with
-`VLC_LIBRARY_PATH`.
+The `vlc-kmp` JVM dependency is one self-contained `libvlc_jni` shared
+library with libVLC, plugins and static dependencies linked in, so no VLC
+installation or library path setup is required.
 
 ## Kotlin/Native
 
@@ -31,8 +31,12 @@ SDL_VIDEO_DRIVER=dummy VLC_KMP_FRAMES=120 VLC_KMP_NO_AUDIO=1 \
 ```
 
 Supported targets: `macosArm64`, `macosX64`, `linuxX64`, `linuxArm64`,
-`mingwX64`. libVLC is linked from the host prefix detected in
-`build.gradle.kts`; set `-Pvlc.library.dir=...` or `VLC_LIBRARY_DIR` if needed.
+`mingwX64`. The `vlc-kmp` klib embeds the static
+`libvlc-full-static.a` archive; the final executable links it directly, with
+no `vlc-runtime/` directory, rpath or plugin environment variable needed.
+The static VLC library is built from the pinned `vlc/` submodule by
+`scripts/build-vlc-static.sh`; prebuilt outputs can be supplied with
+`-Pvlc.static.dir.<slug>=/path` / `VLC_STATIC_DIR_<SLUG>`.
 
 ## Android
 
@@ -41,8 +45,9 @@ Supported targets: `macosArm64`, `macosX64`, `linuxX64`, `linuxArm64`,
 adb install examples/player/android/build/outputs/apk/debug/android-debug.apk
 ```
 
-The APK contains SDL, ImGui, the `vlc_jni` bridge, libVLC and its plugins for
-`arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`.
+The APK contains SDL, ImGui and one self-contained `libvlc_jni.so` per ABI
+(`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) with libVLC, plugins and static
+dependencies linked in; no separate `libvlc.so` is copied.
 
 ## Browser (wasmJs)
 

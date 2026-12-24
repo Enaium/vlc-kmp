@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.cinterop.*
+import kotlin.math.roundToInt
 import kotlin.native.Platform
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -191,12 +192,16 @@ private class NativeVideoContext(
             } else {
                 val nextPitch = width * 4
                 val size = nextPitch * height
+                // Allocate before retiring the old buffer: if allocation
+                // throws, the context must keep its previous, valid state.
+                val nextPixels = ByteArray(size)
+                val nextBuffer = nativeHeap.allocArray<ByteVar>(size)
                 // The format callback can run on the same video thread that
                 // still holds the lock for an in-flight picture. Never free
                 // the previous buffer here; release it after player teardown.
                 buffer?.let { retiredBuffers += it }
-                buffer = nativeHeap.allocArray(size)
-                pixels = ByteArray(size)
+                buffer = nextBuffer
+                pixels = nextPixels
                 this.width = width
                 this.height = height
                 this.pitch = nextPitch
@@ -237,11 +242,14 @@ private val videoLock: libvlc_video_lock_cb = staticCFunction {
         val context = opaque?.toLong()?.let { videoEntries.value[it] } ?: return@staticCFunction null
         context.lock.lock()
         val buffer = context.buffer
+        if (planes != null) {
+            for (i in 0 until 5) planes[i] = null
+            if (context.active && buffer != null) planes[0] = buffer
+        }
         if (!context.active || buffer == null) {
             context.lock.unlock()
             return@staticCFunction null
         }
-        if (planes != null) planes[0] = buffer
         buffer
     } catch (_: Throwable) {
         null
@@ -324,22 +332,13 @@ private fun nativePlatformName(): String {
     return os + Platform.cpuArchitecture.name.lowercase().replaceFirstChar { it.uppercase() }
 }
 
-private fun ensurePluginPath() {
-    // VLC.app looks for plugins relative to the bundle; the C shim sets
-    // VLC_PLUGIN_PATH on macOS when the library was loaded from outside it.
-    vlc_kmp_ensure_plugin_path()
-}
-
 actual object Vlc {
     actual val platform: String get() = nativePlatformName()
 
     actual val version: String
         get() = libvlc_get_version()?.toKString() ?: "unknown"
 
-    actual fun create(options: List<String>): VlcEngine {
-        ensurePluginPath()
-        return NativeVlcEngine(options)
-    }
+    actual fun create(options: List<String>): VlcEngine = NativeVlcEngine(options)
 }
 
 private class NativeVlcEngine(options: List<String>) : VlcEngine {
@@ -347,10 +346,14 @@ private class NativeVlcEngine(options: List<String>) : VlcEngine {
 
     val instance: CPointer<libvlc_instance_t> = memScoped {
         val count = options.size
-        val argv = allocArray<CPointerVar<ByteVar>>(count)
-        options.forEachIndexed { index, option -> argv[index] = option.cstr.ptr }
-        libvlc_new(count, argv)
-            ?: throw VlcException("libvlc_new failed: ${libvlc_errmsg()?.toKString() ?: "unknown error"}")
+        val instance = if (count == 0) {
+            libvlc_new(0, null)
+        } else {
+            val argv = allocArray<CPointerVar<ByteVar>>(count)
+            options.forEachIndexed { index, option -> argv[index] = option.cstr.ptr }
+            libvlc_new(count, argv)
+        }
+        instance ?: throw VlcException("libvlc_new failed: ${libvlc_errmsg()?.toKString() ?: "unknown error"}")
     }
 
     override val version: String = Vlc.version
@@ -522,6 +525,8 @@ private class NativeVlcMedia(
         return handle
     }
 
+    fun belongsTo(engine: NativeVlcEngine): Boolean = this.engine === engine
+
     private fun withString(pointer: CPointer<ByteVar>?): String? {
         if (pointer == null) return null
         return try {
@@ -564,7 +569,7 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
             EventCode.PlayerChapterChanged -> VlcEvent.PlayerChapterChanged(intValue)
             EventCode.PlayerLengthChanged -> VlcEvent.PlayerLengthChanged(longValue)
             EventCode.PlayerVout -> VlcEvent.PlayerVout(intValue)
-            EventCode.PlayerAudioVolume -> VlcEvent.PlayerAudioVolume(doubleValue.toInt())
+            EventCode.PlayerAudioVolume -> VlcEvent.PlayerAudioVolume((doubleValue * 100.0).roundToInt())
             EventCode.PlayerMuted -> VlcEvent.PlayerMuted(true)
             EventCode.PlayerUnmuted -> VlcEvent.PlayerMuted(false)
             EventCode.PlayerEsAdded -> VlcEvent.PlayerEsAdded(VlcTrackType.fromCode(trackType), intValue)
@@ -589,7 +594,11 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
             requireHandle()
             when (value) {
                 null -> libvlc_media_player_set_media(handle, null)
-                is NativeVlcMedia -> libvlc_media_player_set_media(handle, value.requireHandle())
+                is NativeVlcMedia -> {
+                    if (!value.belongsTo(engine)) throw VlcException("Media belongs to a different engine")
+                    libvlc_media_player_set_media(handle, value.requireHandle())
+                }
+
                 else -> throw VlcException("Media belongs to a different backend")
             }
             mediaRef = value
@@ -643,50 +652,50 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
         }
 
     override val audioTracks: List<VlcTrackDescription>
-        get() = trackDescriptions(libvlc_audio_get_track_description(handle))
+        get() = trackDescriptions(libvlc_audio_get_track_description(requireHandle()))
 
     override val videoTracks: List<VlcTrackDescription>
-        get() = trackDescriptions(libvlc_video_get_track_description(handle))
+        get() = trackDescriptions(libvlc_video_get_track_description(requireHandle()))
 
     override val spuTracks: List<VlcTrackDescription>
-        get() = trackDescriptions(libvlc_video_get_spu_description(handle))
+        get() = trackDescriptions(libvlc_video_get_spu_description(requireHandle()))
 
     override val videoSize: VlcSize?
         get() = memScoped {
             val width = alloc<UIntVar>()
             val height = alloc<UIntVar>()
-            if (libvlc_video_get_size(handle, 0u, width.ptr, height.ptr) == 0) {
+            if (libvlc_video_get_size(requireHandle(), 0u, width.ptr, height.ptr) == 0) {
                 VlcSize(width.value.toInt(), height.value.toInt())
             } else {
                 null
             }
         }
 
-    override val hasVideoOutput: Boolean get() = libvlc_media_player_has_vout(handle) > 0u
-    override val framesPerSecond: Float get() = libvlc_media_player_get_fps(handle)
+    override val hasVideoOutput: Boolean get() = libvlc_media_player_has_vout(requireHandle()) > 0u
+    override val framesPerSecond: Float get() = libvlc_media_player_get_fps(requireHandle())
 
     override var title: Int
-        get() = libvlc_media_player_get_title(handle)
-        set(value) = libvlc_media_player_set_title(handle, value)
+        get() = libvlc_media_player_get_title(requireHandle())
+        set(value) = libvlc_media_player_set_title(requireHandle(), value)
 
-    override val titleCount: Int get() = libvlc_media_player_get_title_count(handle)
+    override val titleCount: Int get() = libvlc_media_player_get_title_count(requireHandle())
 
     override var chapter: Int
-        get() = libvlc_media_player_get_chapter(handle)
-        set(value) = libvlc_media_player_set_chapter(handle, value)
+        get() = libvlc_media_player_get_chapter(requireHandle())
+        set(value) = libvlc_media_player_set_chapter(requireHandle(), value)
 
-    override val chapterCount: Int get() = libvlc_media_player_get_chapter_count(handle)
+    override val chapterCount: Int get() = libvlc_media_player_get_chapter_count(requireHandle())
 
     override var audioDelay: Long
-        get() = libvlc_audio_get_delay(handle)
+        get() = libvlc_audio_get_delay(requireHandle())
         set(value) {
-            libvlc_audio_set_delay(handle, value)
+            libvlc_audio_set_delay(requireHandle(), value)
         }
 
     override var spuDelay: Long
-        get() = libvlc_video_get_spu_delay(handle)
+        get() = libvlc_video_get_spu_delay(requireHandle())
         set(value) {
-            libvlc_video_set_spu_delay(handle, value)
+            libvlc_video_set_spu_delay(requireHandle(), value)
         }
 
     override fun play() {
@@ -702,14 +711,21 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
     }
 
     override fun setVideoSink(sink: VlcVideoSink): Boolean {
+        requireHandle()
         clearVideoSink()
         val context = NativeVideoContext(sink)
         videoEntries.update { it + (context.id to context) }
         videoUnlockEntries.update { it + (context.id to context) }
         videoContext = context
         memScoped {
-            libvlc_video_set_callbacks(handle, videoLock, videoUnlock, videoDisplay, context.id.toCPointer<ByteVar>())
-            libvlc_video_set_format_callbacks(handle, videoFormatSetup, videoFormatCleanup)
+            libvlc_video_set_callbacks(
+                requireHandle(),
+                videoLock,
+                videoUnlock,
+                videoDisplay,
+                context.id.toCPointer<ByteVar>(),
+            )
+            libvlc_video_set_format_callbacks(requireHandle(), videoFormatSetup, videoFormatCleanup)
         }
         videoUsesFormatCallbacks = true
         return true
@@ -717,20 +733,38 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
 
     override fun setVideoSink(width: Int, height: Int, sink: VlcVideoSink): Boolean {
         require(width > 0 && height > 0) { "Video size must be positive" }
+        requireHandle()
         clearVideoSink()
         val context = NativeVideoContext(sink).also { it.resize(width, height) }
         videoEntries.update { it + (context.id to context) }
         videoUnlockEntries.update { it + (context.id to context) }
         videoContext = context
         memScoped {
-            libvlc_video_set_callbacks(handle, videoLock, videoUnlock, videoDisplay, context.id.toCPointer<ByteVar>())
-            libvlc_video_set_format(handle, "RV32".cstr, width.toUInt(), height.toUInt(), (width * 4).toUInt())
+            libvlc_video_set_callbacks(
+                requireHandle(),
+                videoLock,
+                videoUnlock,
+                videoDisplay,
+                context.id.toCPointer<ByteVar>(),
+            )
+            libvlc_video_set_format(
+                requireHandle(),
+                "RV32".cstr,
+                width.toUInt(),
+                height.toUInt(),
+                (width * 4).toUInt(),
+            )
         }
         videoUsesFormatCallbacks = false
         return true
     }
 
     override fun clearVideoSink() {
+        if (closed.value) return
+        clearVideoSinkInternal()
+    }
+
+    private fun clearVideoSinkInternal() {
         if (videoContext != null) {
             libvlc_video_set_callbacks(handle, null, null, null, null)
             if (videoUsesFormatCallbacks) {
@@ -782,7 +816,7 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
-            clearVideoSink()
+            clearVideoSinkInternal()
             mediaRef = null
             detachPlayerEvents(playerManager(handle), eventId)
             NativeEventRegistry.unregister(eventId)
@@ -794,6 +828,8 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
     }
 
     fun nativeHandle(): CPointer<libvlc_media_player_t> = requireHandle()
+
+    fun belongsTo(engine: NativeVlcEngine): Boolean = this.engine === engine
 
     private fun requireHandle(): CPointer<libvlc_media_player_t> {
         if (closed.value) throw VlcException("VLC media player is closed")
@@ -830,32 +866,38 @@ private class NativeVlcMediaList(private val engine: NativeVlcEngine) : VlcMedia
         engine.retain()
     }
 
-    override val count: Int get() = locked { libvlc_media_list_count(handle) }
+    override val count: Int get() = locked { libvlc_media_list_count(requireHandle()) }
 
     override fun add(media: VlcMedia) {
         val native = media as? NativeVlcMedia ?: throw VlcException("Media belongs to a different backend")
-        locked { libvlc_media_list_add_media(handle, native.requireHandle()) }
+        if (!native.belongsTo(engine)) throw VlcException("Media belongs to a different engine")
+        locked { libvlc_media_list_add_media(requireHandle(), native.requireHandle()) }
     }
 
     override fun insert(index: Int, media: VlcMedia) {
         val native = media as? NativeVlcMedia ?: throw VlcException("Media belongs to a different backend")
-        locked { libvlc_media_list_insert_media(handle, native.requireHandle(), index) }
+        if (!native.belongsTo(engine)) throw VlcException("Media belongs to a different engine")
+        locked {
+            val count = libvlc_media_list_count(requireHandle())
+            if (index !in 0..count) throw VlcException("Media list index $index is out of bounds")
+            libvlc_media_list_insert_media(requireHandle(), native.requireHandle(), index)
+        }
     }
 
     override fun remove(index: Int) {
-        locked { libvlc_media_list_remove_index(handle, index) }
+        locked { libvlc_media_list_remove_index(requireHandle(), index) }
     }
 
     override fun mediaAt(index: Int): VlcMedia? {
-        val media = locked { libvlc_media_list_item_at_index(handle, index) } ?: return null
+        val media = locked { libvlc_media_list_item_at_index(requireHandle(), index) } ?: return null
         return NativeVlcMedia(engine, media)
     }
 
     override fun clear() {
         locked {
-            var index = libvlc_media_list_count(handle) - 1
+            var index = libvlc_media_list_count(requireHandle()) - 1
             while (index >= 0) {
-                libvlc_media_list_remove_index(handle, index)
+                libvlc_media_list_remove_index(requireHandle(), index)
                 index--
             }
         }
@@ -868,14 +910,22 @@ private class NativeVlcMediaList(private val engine: NativeVlcEngine) : VlcMedia
         }
     }
 
-    fun nativeHandle(): CPointer<libvlc_media_list_t> = handle
+    fun nativeHandle(): CPointer<libvlc_media_list_t> = requireHandle()
+
+    fun belongsTo(engine: NativeVlcEngine): Boolean = this.engine === engine
+
+    private fun requireHandle(): CPointer<libvlc_media_list_t> {
+        if (closed.value) throw VlcException("VLC media list is closed")
+        return handle
+    }
 
     private inline fun <T> locked(block: () -> T): T {
-        libvlc_media_list_lock(handle)
+        val list = requireHandle()
+        libvlc_media_list_lock(list)
         return try {
             block()
         } finally {
-            libvlc_media_list_unlock(handle)
+            libvlc_media_list_unlock(list)
         }
     }
 }
@@ -887,22 +937,26 @@ private class NativeVlcMediaListPlayer(private val engine: NativeVlcEngine) : Vl
 
     override var mediaList: VlcMediaList? = null
         set(value) {
-            when (value) {
-                null -> libvlc_media_list_player_set_media_list(handle, null)
-                is NativeVlcMediaList -> libvlc_media_list_player_set_media_list(handle, value.nativeHandle())
-                else -> throw VlcException("Media list belongs to a different backend")
+            val player = requireHandle()
+            val list = value ?: throw VlcException("Media list cannot be null")
+            if (list !is NativeVlcMediaList) {
+                throw VlcException("Media list belongs to a different backend")
             }
-            field = value
+            if (!list.belongsTo(engine)) throw VlcException("Media list belongs to a different engine")
+            libvlc_media_list_player_set_media_list(player, list.nativeHandle())
+            field = list
         }
 
     override var mediaPlayer: VlcMediaPlayer? = null
         set(value) {
-            when (value) {
-                null -> libvlc_media_list_player_set_media_player(handle, null)
-                is NativeVlcMediaPlayer -> libvlc_media_list_player_set_media_player(handle, value.nativeHandle())
-                else -> throw VlcException("Media player belongs to a different backend")
+            val player = requireHandle()
+            val mediaPlayer = value ?: throw VlcException("Media player cannot be null")
+            if (mediaPlayer !is NativeVlcMediaPlayer) {
+                throw VlcException("Media player belongs to a different backend")
             }
-            field = value
+            if (!mediaPlayer.belongsTo(engine)) throw VlcException("Media player belongs to a different engine")
+            libvlc_media_list_player_set_media_player(player, mediaPlayer.nativeHandle())
+            field = mediaPlayer
         }
 
     private var playbackModeValue: VlcPlaybackMode = VlcPlaybackMode.Default
@@ -910,7 +964,10 @@ private class NativeVlcMediaListPlayer(private val engine: NativeVlcEngine) : Vl
     override var playbackMode: VlcPlaybackMode
         get() = playbackModeValue
         set(value) {
-            libvlc_media_list_player_set_playback_mode(handle, libvlc_playback_mode_t.byValue(value.code.toUInt()))
+            libvlc_media_list_player_set_playback_mode(
+                requireHandle(),
+                libvlc_playback_mode_t.byValue(value.code.toUInt()),
+            )
             playbackModeValue = value
         }
 
@@ -918,15 +975,24 @@ private class NativeVlcMediaListPlayer(private val engine: NativeVlcEngine) : Vl
         engine.retain()
     }
 
-    override fun play() = libvlc_media_list_player_play(handle)
-    override fun pause() = libvlc_media_list_player_pause(handle)
-    override fun stop() = libvlc_media_list_player_stop(handle)
+    override fun play() {
+        val player = requireHandle()
+        requireMediaList()
+        libvlc_media_list_player_play(player)
+    }
+
+    override fun pause() = libvlc_media_list_player_pause(requireHandle())
+    override fun stop() = libvlc_media_list_player_stop(requireHandle())
     override fun next() {
-        libvlc_media_list_player_next(handle)
+        val player = requireHandle()
+        requireMediaList()
+        libvlc_media_list_player_next(player)
     }
 
     override fun previous() {
-        libvlc_media_list_player_previous(handle)
+        val player = requireHandle()
+        requireMediaList()
+        libvlc_media_list_player_previous(player)
     }
 
     override fun close() {
@@ -934,5 +1000,14 @@ private class NativeVlcMediaListPlayer(private val engine: NativeVlcEngine) : Vl
             libvlc_media_list_player_release(handle)
             libvlc_release(engine.instance)
         }
+    }
+
+    private fun requireHandle(): CPointer<libvlc_media_list_player_t> {
+        if (closed.value) throw VlcException("VLC media list player is closed")
+        return handle
+    }
+
+    private fun requireMediaList() {
+        if (mediaList == null) throw VlcException("No media list is set on the list player")
     }
 }

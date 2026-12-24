@@ -1,13 +1,10 @@
 /*
  * Android library packaging the per-ABI libvlc_jni bridge for the four
- * Android ABIs. The official org.videolan.android:libvlc-all artifact is an
- * api dependency, so the libvlc runtime and plugins for arm64-v8a,
- * armeabi-v7a, x86 and x86_64 arrive with the AAR.
- *
- * Set VLC_ANDROID_LIBS_DIR to a directory containing <abi>/libvlc.so to bundle
- * a locally built runtime instead (the official artifact remains on the
- * classpath unless excluded by the consumer).
+ * Android ABIs. Each libvlc_jni.so statically links libvlc, libvlccore,
+ * plugins and their static third-party dependencies; there is no separate
+ * libvlc.so or runtime asset to copy.
  */
+import cn.enaium.vlc.build.VlcStatic
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -113,8 +110,7 @@ android {
 }
 
 dependencies {
-    // Runtime libvlc.so + plugins for all four Android ABIs.
-    api("org.videolan.android:libvlc-all:3.7.7")
+    // libvlc is statically linked into each libvlc_jni.so; no runtime AAR.
 }
 
 // ---------------------------------------------------------------------------
@@ -123,12 +119,6 @@ dependencies {
 
 val jniSourceDir = rootProject.file("jni").absolutePath
 val generatedJniLibs = layout.buildDirectory.dir("generated/jniLibs")
-
-val prebuiltLibvlcDir: File? =
-    (System.getenv("VLC_ANDROID_LIBS_DIR")
-        ?: providers.gradleProperty("vlc.android.libs.dir").orNull)
-        ?.let(::File)
-        ?.takeIf { it.isDirectory }
 
 abstract class PrepareJniLibsTask : DefaultTask() {
 
@@ -140,10 +130,6 @@ abstract class PrepareJniLibsTask : DefaultTask() {
 
     @get:Input
     abstract val cmakeBuildRoot: Property<String>
-
-    @get:Optional
-    @get:InputDirectory
-    abstract val externalLibvlcDir: DirectoryProperty
 
     @TaskAction
     fun run() {
@@ -157,12 +143,6 @@ abstract class PrepareJniLibsTask : DefaultTask() {
             val dstDir = File(outputDir.get().asFile, abi)
             dstDir.mkdirs()
             src.copyTo(File(dstDir, "libvlc_jni.so"), overwrite = true)
-            externalLibvlcDir.orNull?.let { directory ->
-                val libvlc = File(directory.asFile, "$abi/libvlc.so")
-                if (libvlc.isFile) {
-                    libvlc.copyTo(File(dstDir, "libvlc.so"), overwrite = true)
-                }
-            }
         }
     }
 }
@@ -170,10 +150,15 @@ abstract class PrepareJniLibsTask : DefaultTask() {
 ndkPath?.let { ndk ->
     val toolchain = "$ndk/build/cmake/android.toolchain.cmake"
 
-    androidAbis.values.forEach { abi ->
+    androidAbis.forEach { (targetName, abi) ->
         val buildDir = layout.buildDirectory.dir("cmake-jni/$abi")
+        val staticSlug = VlcStatic.slugForKotlinTarget(targetName)
+            ?: error("Missing static VLC slug for $targetName")
+        val staticDir = VlcStatic.resolveDir(project, staticSlug)
+        val staticBuild = VlcStatic.registerBuildTask(project, staticSlug)
 
         val configureTask = tasks.register<Exec>("configureJniLib_$abi") {
+            dependsOn(staticBuild)
             doFirst {
                 buildDir.get().asFile.mkdirs()
             }
@@ -189,7 +174,8 @@ ndkPath?.let { ndk ->
                 "-DANDROID_PLATFORM=android-24",
                 "-DANDROID_STL=c++_static",
                 "-DANDROID_JNI=ON",
-                "-DVLC_SOURCE_DIR=${rootProject.file("vlc").absolutePath}",
+                "-DVLC_SOURCE_DIR=${File(staticDir, "vlc-prefix").absolutePath}",
+                "-DVLC_STATIC_CONFIG=${File(staticDir, "cmake/vlc-static.cmake").absolutePath}",
                 "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${buildDir.get().asFile.absolutePath}",
                 "-UJNI_INCLUDE_DIR",
                 "-UJNI_INCLUDE_DIR_PLATFORM",
@@ -203,8 +189,10 @@ ndkPath?.let { ndk ->
             inputs.files(
                 rootProject.file("jni/CMakeLists.txt"),
                 rootProject.file("jni/vlc_jni.cpp"),
+                VlcStatic.archive(staticDir),
+                File(staticDir, "cmake/vlc-static.cmake"),
             )
-            inputs.dir(rootProject.file("vlc/include"))
+            inputs.dir(File(staticDir, "vlc-prefix/include"))
             outputs.file(buildDir.map { it.file("libvlc_jni.so") })
         }
     }
@@ -214,7 +202,6 @@ val prepareJniLibs = tasks.register<PrepareJniLibsTask>("prepareJniLibs") {
     outputDir.set(generatedJniLibs)
     abis.set(androidAbis)
     cmakeBuildRoot.set(layout.buildDirectory.dir("cmake-jni").map { it.asFile.absolutePath })
-    externalLibvlcDir.set(prebuiltLibvlcDir)
 }
 
 prepareJniLibs.configure {
@@ -244,8 +231,9 @@ mavenPublishing {
     pom {
         name.set("vlc-kmp-android-jvm")
         description.set(
-            "Android AAR with the per-ABI libvlc_jni bridge used by vlc-kmp's Android target. " +
-                "Depends on org.videolan.android:libvlc-all for the runtime.",
+            "Android AAR with one self-contained libvlc_jni.so per ABI for vlc-kmp's " +
+                "Android target; libvlc, libvlccore, plugins and static dependencies are " +
+                "linked into that single dynamic library for all four Android ABIs.",
         )
         url.set("https://github.com/Enaium/vlc-kmp")
         inceptionYear.set("2026")

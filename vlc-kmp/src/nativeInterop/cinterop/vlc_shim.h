@@ -10,29 +10,13 @@
 #define VLC_KMP_SHIM_H
 
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 #include <vlc/vlc.h>
-
-#ifndef _WIN32
-#include <unistd.h>
-#endif
 
 static inline void vlc_kmp_copy_pixels(void *destination, const void *source, int size)
 {
     if (destination != NULL && source != NULL && size > 0)
         memcpy(destination, source, (size_t) size);
-}
-
-static inline void vlc_kmp_ensure_plugin_path(void)
-{
-#ifdef __APPLE__
-    if (getenv("VLC_PLUGIN_PATH") == NULL) {
-        const char *path = "/Applications/VLC.app/Contents/MacOS/plugins";
-        if (access(path, R_OK) == 0)
-            setenv("VLC_PLUGIN_PATH", path, 0);
-    }
-#endif
 }
 
 typedef struct vlc_kmp_track {

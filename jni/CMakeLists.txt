@@ -4,9 +4,6 @@ project(vlc-kmp-jni CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# The JNI bridge does not link libVLC: it resolves the shared library at
-# runtime (and fails with a descriptive UnsatisfiedLinkError if it is absent).
-# Headers come from the pinned libVLC 3.0.24 submodule.
 if(NOT DEFINED VLC_SOURCE_DIR)
     set(VLC_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vlc")
 endif()
@@ -17,6 +14,20 @@ target_include_directories(vlc_jni PRIVATE
     ${VLC_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
+
+if(NOT VLC_STATIC_CONFIG)
+    message(FATAL_ERROR "VLC_STATIC_CONFIG must point to the generated vlc-static.cmake")
+endif()
+include(${VLC_STATIC_CONFIG})
+if(NOT VLC_STATIC_LIBRARY)
+    message(FATAL_ERROR "VLC_STATIC_CONFIG did not define VLC_STATIC_LIBRARY")
+endif()
+target_include_directories(vlc_jni PRIVATE ${VLC_STATIC_INCLUDE_DIR})
+target_link_libraries(vlc_jni PRIVATE
+    ${VLC_STATIC_LIBRARY}
+    ${VLC_STATIC_LINK_LIBRARIES}
+)
+message(STATUS "Linking static libVLC into libvlc_jni: ${VLC_STATIC_LIBRARY}")
 
 if(ANDROID_JNI)
     # The NDK sysroot ships jni.h on the default include path.

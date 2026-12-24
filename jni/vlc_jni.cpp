@@ -9,14 +9,11 @@
 
 // JNI bridge for libVLC 3.x.
 //
-// The bridge dlopen()s libVLC instead of linking it:
-//   * the desktop JNI artifacts stay buildable without a local VLC SDK;
-//   * libVLC's plugin/codec tree remains the consumer's package manager's job;
-//   * a missing VLC produces one clear loader error instead of a process-level
-//     dynamic-linker failure.
-//
-// libvlc structures never cross the boundary. Kotlin sees scalar handles,
-// strings, flat primitive/string arrays and two callback interfaces.
+// Desktop builds link libvlc + libvlccore + static plugins and their static
+// dependencies directly into libvlc_jni; the JNI artifact is one dynamic
+// library and has no runtime discovery/extraction step. libvlc structures
+// never cross the boundary: Kotlin sees scalar handles, strings, flat
+// primitive/string arrays and two callback interfaces.
 
 #include <jni.h>
 #include <vlc/vlc.h>
@@ -31,21 +28,10 @@
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <cstdlib>
-#else
-#include <dlfcn.h>
-#include <unistd.h>
-#endif
-
 namespace {
 
 // ---------------------------------------------------------------------------
-// Dynamic libVLC loader
+// Statically linked libVLC API table
 // ---------------------------------------------------------------------------
 
 #define VLC_FUNCTIONS(X) \
@@ -70,6 +56,7 @@ namespace {
     X(libvlc_media_parse_with_options) \
     X(libvlc_media_tracks_get) \
     X(libvlc_media_tracks_release) \
+    X(libvlc_media_event_manager) \
     X(libvlc_media_player_add_slave) \
     X(libvlc_media_player_new) \
     X(libvlc_media_player_release) \
@@ -144,137 +131,14 @@ namespace {
     X(libvlc_media_list_player_set_playback_mode)
 
 struct VlcApi {
-    void *library = nullptr;
-
-#define VLC_DECLARE(name) decltype(&name) p_##name = nullptr;
+#define VLC_DECLARE(name) decltype(&name) p_##name = &name;
     VLC_FUNCTIONS(VLC_DECLARE)
 #undef VLC_DECLARE
 };
 
 VlcApi g_api;
-std::mutex g_apiMutex;
-std::string g_loadError;
 JavaVM *g_vm = nullptr;
-
-void *openLibrary(const char *name) {
-#ifdef _WIN32
-    return reinterpret_cast<void *>(LoadLibraryA(name));
-#else
-    return dlopen(name, RTLD_NOW | RTLD_GLOBAL);
-#endif
-}
-
-std::string loaderError() {
-#ifdef _WIN32
-    return "LoadLibrary failed (error " + std::to_string(GetLastError()) + ")";
-#else
-    const char *error = dlerror();
-    return error ? error : "dlopen failed";
-#endif
-}
-
-void *findSymbol(void *library, const char *name) {
-#ifdef _WIN32
-    return reinterpret_cast<void *>(GetProcAddress(static_cast<HMODULE>(library), name));
-#else
-    return dlsym(library, name);
-#endif
-}
-
-std::string envValue(const char *name) {
-    const char *value = std::getenv(name);
-    return value ? value : "";
-}
-
-bool loadFrom(const std::string &path) {
-    if (path.empty()) return false;
-#ifdef __APPLE__
-    // VLC.app's libvlc links libvlccore through @rpath with no LC_RPATH. Load
-    // the core from the same directory first so dyld can satisfy that
-    // dependency. Homebrew/system installs already have a valid rpath, so a
-    // missing sibling is not an error.
-    const auto slash = path.find_last_of('/');
-    if (slash != std::string::npos) {
-        const std::string dir = path.substr(0, slash);
-        dlopen((dir + "/libvlccore.dylib").c_str(), RTLD_NOW | RTLD_GLOBAL);
-        dlopen((dir + "/libvlccore.9.dylib").c_str(), RTLD_NOW | RTLD_GLOBAL);
-    }
-#endif
-    void *library = openLibrary(path.c_str());
-    if (!library) return false;
-    if (g_api.library) {
-        // Another candidate already won; this process only needs one libVLC.
-#ifdef _WIN32
-        FreeLibrary(static_cast<HMODULE>(library));
-#else
-        dlclose(library);
-#endif
-        return true;
-    }
-    g_api.library = library;
-    return true;
-}
-
-void ensureApi() {
-    std::lock_guard<std::mutex> lock(g_apiMutex);
-    if (g_api.library) return;
-
-    std::vector<std::string> candidates;
-    const std::string explicitPath = envValue("VLC_LIBRARY_PATH");
-    if (!explicitPath.empty()) candidates.push_back(explicitPath);
-    const std::string explicitDir = envValue("VLC_LIBRARY_DIR");
-
-#ifdef _WIN32
-    candidates.push_back("libvlc.dll");
-    candidates.push_back("vlc\\libvlc.dll");
-    candidates.push_back("C:\\Program Files\\VideoLAN\\VLC\\libvlc.dll");
-    candidates.push_back("C:\\Program Files (x86)\\VideoLAN\\VLC\\libvlc.dll");
-    if (!explicitDir.empty()) candidates.push_back(explicitDir + "\\libvlc.dll");
-#elif defined(__APPLE__)
-    candidates.push_back("libvlc.dylib");
-    candidates.push_back("/Applications/VLC.app/Contents/MacOS/lib/libvlc.dylib");
-    candidates.push_back("/opt/homebrew/lib/libvlc.dylib");
-    candidates.push_back("/usr/local/lib/libvlc.dylib");
-    if (!explicitDir.empty()) candidates.push_back(explicitDir + "/libvlc.dylib");
-#else
-    candidates.push_back("libvlc.so.5");
-    candidates.push_back("libvlc.so");
-    candidates.push_back("/usr/lib/x86_64-linux-gnu/libvlc.so.5");
-    candidates.push_back("/usr/lib/aarch64-linux-gnu/libvlc.so.5");
-    candidates.push_back("/usr/lib64/libvlc.so.5");
-    if (!explicitDir.empty()) candidates.push_back(explicitDir + "/libvlc.so");
-#endif
-
-    for (const std::string &candidate : candidates) {
-        if (loadFrom(candidate)) break;
-    }
-    if (!g_api.library) {
-        g_loadError = "Unable to load libVLC. Tried:";
-        for (const std::string &candidate : candidates) g_loadError += "\n  " + candidate;
-        g_loadError += "\nSet VLC_LIBRARY_PATH to the libvlc shared library.";
-        return;
-    }
-
-#ifdef __APPLE__
-    // A VLC.app build resolves its plugins relative to the bundle. Help it
-    // when the library was found by an explicit path instead of the bundle.
-    if (envValue("VLC_PLUGIN_PATH").empty()) {
-        const char *pluginPath = "/Applications/VLC.app/Contents/MacOS/plugins";
-        if (access(pluginPath, R_OK) == 0) {
-            setenv("VLC_PLUGIN_PATH", pluginPath, 0);
-        }
-    }
-#endif
-
-#define VLC_LOAD(name) \
-    g_api.p_##name = reinterpret_cast<decltype(&name)>(findSymbol(g_api.library, #name)); \
-    if (!g_api.p_##name) { \
-        g_loadError = std::string("libVLC is missing symbol: ") + #name; \
-        return; \
-    }
-    VLC_FUNCTIONS(VLC_LOAD)
-#undef VLC_LOAD
-}
+std::mutex g_instanceCreateMutex;
 
 void throwByName(JNIEnv *env, const char *className, const std::string &message) {
     jclass cls = env->FindClass(className);
@@ -283,11 +147,12 @@ void throwByName(JNIEnv *env, const char *className, const std::string &message)
     env->DeleteLocalRef(cls);
 }
 
+void ensureVm(JNIEnv *env) {
+    if (!g_vm && env) env->GetJavaVM(&g_vm);
+}
+
 void requireApi(JNIEnv *env) {
-    ensureApi();
-    if (!g_api.library) {
-        throwByName(env, "java/lang/UnsatisfiedLinkError", g_loadError);
-    }
+    ensureVm(env);
 }
 
 #define REQUIRE(condition, message) \
@@ -317,12 +182,16 @@ std::string utf16ToUtf8(const jchar *chars, jsize length) {
     out.reserve(static_cast<size_t>(length) * 2);
     for (jsize i = 0; i < length; ++i) {
         uint32_t c = chars[i];
-        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < length) {
-            uint32_t low = chars[i + 1];
+        if (c >= 0xD800 && c <= 0xDBFF) {
+            uint32_t low = i + 1 < length ? chars[i + 1] : 0;
             if (low >= 0xDC00 && low <= 0xDFFF) {
                 c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
                 ++i;
+            } else {
+                c = 0xFFFD;
             }
+        } else if (c >= 0xDC00 && c <= 0xDFFF) {
+            c = 0xFFFD;
         }
         if (c < 0x80) {
             out.push_back(static_cast<char>(c));
@@ -347,25 +216,41 @@ std::u16string utf8ToUtf16(const char *input) {
     std::u16string out;
     if (!input) return out;
     const auto *s = reinterpret_cast<const unsigned char *>(input);
+    const auto continuation = [](unsigned char value) {
+        return (value & 0xC0) == 0x80;
+    };
     while (*s) {
         uint32_t c;
+        int encodedLength;
         if (s[0] < 0x80) {
             c = s[0];
+            encodedLength = 1;
             s += 1;
-        } else if ((s[0] & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+        } else if ((s[0] & 0xE0) == 0xC0 && s[1] && continuation(s[1])) {
             c = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+            encodedLength = 2;
             s += 2;
-        } else if ((s[0] & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        } else if ((s[0] & 0xF0) == 0xE0 && s[1] && s[2] &&
+                   continuation(s[1]) && continuation(s[2])) {
             c = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+            encodedLength = 3;
             s += 3;
-        } else if ((s[0] & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 &&
-                   (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+        } else if ((s[0] & 0xF8) == 0xF0 && s[1] && s[2] && s[3] &&
+                   continuation(s[1]) && continuation(s[2]) && continuation(s[3])) {
             c = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
                 ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+            encodedLength = 4;
             s += 4;
         } else {
             c = 0xFFFD;
+            encodedLength = 1;
             s += 1;
+        }
+        const bool overlong = (encodedLength == 2 && c < 0x80) ||
+                              (encodedLength == 3 && c < 0x800) ||
+                              (encodedLength == 4 && c < 0x10000);
+        if (overlong || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+            c = 0xFFFD;
         }
         if (c > 0xFFFF) {
             c -= 0x10000;
@@ -397,6 +282,13 @@ std::string jstringToUtf8(JNIEnv *env, jstring value) {
 // ---------------------------------------------------------------------------
 // Event and video callbacks
 // ---------------------------------------------------------------------------
+
+struct MediaEventContext {
+    JavaVM *vm = nullptr;
+    jobject callback = nullptr;
+    jmethodID onEvent = nullptr;
+    libvlc_event_manager_t *manager = nullptr;
+};
 
 struct PlayerContext {
     JavaVM *vm = nullptr;
@@ -474,6 +366,44 @@ struct EnvScope {
     static JavaVM *vmGlobal() { return g_vm; }
 };
 
+const int kMediaEventTypes[] = {
+    libvlc_MediaMetaChanged,
+    libvlc_MediaSubItemAdded,
+    libvlc_MediaDurationChanged,
+    libvlc_MediaParsedChanged,
+    libvlc_MediaStateChanged,
+};
+
+void mediaEventCallback(const libvlc_event_t *event, void *opaque) {
+    auto *context = static_cast<MediaEventContext *>(opaque);
+    if (!event || !context || !context->callback) return;
+    EnvScope scope(context->vm);
+    if (!scope.env) return;
+
+    jlong longValue = 0;
+    jint intValue = 0;
+    switch (event->type) {
+        case libvlc_MediaMetaChanged:
+            intValue = static_cast<jint>(event->u.media_meta_changed.meta_type);
+            break;
+        case libvlc_MediaDurationChanged:
+            longValue = static_cast<jlong>(event->u.media_duration_changed.new_duration);
+            break;
+        case libvlc_MediaParsedChanged:
+            intValue = event->u.media_parsed_changed.new_status;
+            break;
+        case libvlc_MediaStateChanged:
+            intValue = event->u.media_state_changed.new_state;
+            break;
+        default:
+            break;
+    }
+    scope.env->CallVoidMethod(context->callback, context->onEvent,
+                              static_cast<jint>(event->type), longValue, 0.0,
+                              intValue, 0);
+    if (scope.env->ExceptionCheck()) scope.env->ExceptionClear();
+}
+
 void mediaPlayerEventCallback(const libvlc_event_t *event, void *opaque) {
     auto *context = static_cast<PlayerContext *>(opaque);
     if (!context || !context->callback) return;
@@ -536,11 +466,19 @@ void *videoLockCallback(void *opaque, void **planes) {
     auto *context = static_cast<PlayerContext *>(opaque);
     if (!context) return nullptr;
     context->videoMutex.lock();
+    if (planes) {
+        // VLC allocates the planes array on the stack and copies all
+        // PICTURE_PLANE_MAX entries into its temporary picture resource.
+        for (int i = 0; i < 5; ++i) planes[i] = nullptr;
+        if (context->videoActive && context->videoBuffer) {
+            planes[0] = context->videoBuffer;
+        }
+    }
     if (!context->videoActive || !context->videoBuffer) {
-        context->videoMutex.unlock();
+        // Keep the mutex held: vmem calls videoUnlockCallback after every
+        // lock callback, including this one.
         return nullptr;
     }
-    if (planes) planes[0] = context->videoBuffer;
     return context->videoBuffer;
 }
 
@@ -626,6 +564,17 @@ void videoFormatCleanupCallback(void *) {
 
 void clearVideoSink(JNIEnv *env, PlayerContext *context) {
     if (!context) return;
+    bool active = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(context->videoMutex);
+        active = context->videoActive;
+    }
+    if (context->player && active) {
+        // Clearing/freeing the vmem buffer while the vout thread still holds
+        // its lock callback causes picture_CopyPixels to write to freed or
+        // uninitialized memory. Stop the player first so the vout joins.
+        g_api.p_libvlc_media_player_stop(context->player);
+    }
     if (context->player) {
         g_api.p_libvlc_video_set_callbacks(context->player, nullptr, nullptr, nullptr, nullptr);
         if (context->videoUsesFormatCallbacks) {
@@ -698,10 +647,12 @@ jobjectArray trackDescriptions(JNIEnv *env, libvlc_track_description_t *head) {
 
 extern "C" {
 
+#ifndef __ANDROID__
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     g_vm = vm;
     return JNI_VERSION_1_6;
 }
+#endif
 
 JNIEXPORT jstring JNICALL Java_cn_enaium_vlc_VlcJni_nativeVersion(JNIEnv *env, jobject) {
     requireApi(env);
@@ -710,12 +661,22 @@ JNIEXPORT jstring JNICALL Java_cn_enaium_vlc_VlcJni_nativeVersion(JNIEnv *env, j
 }
 
 JNIEXPORT jstring JNICALL Java_cn_enaium_vlc_VlcJni_nativeLastError(JNIEnv *env, jobject) {
-    if (!g_api.library) return nullptr;
     return newStringUtf8(env, g_api.p_libvlc_errmsg());
 }
 
 JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativeClearError(JNIEnv *, jobject) {
-    if (g_api.library) g_api.p_libvlc_clearerr();
+    g_api.p_libvlc_clearerr();
+}
+
+JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativeSetHome(
+        JNIEnv *env, jobject, jstring path) {
+    std::string value = jstringToUtf8(env, path);
+    if (value.empty()) return;
+#ifdef _WIN32
+    _putenv_s("HOME", value.c_str());
+#else
+    setenv("HOME", value.c_str(), 1);
+#endif
 }
 
 JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreateInstance(
@@ -723,16 +684,23 @@ JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreateInstance(
     requireApi(env);
     if (env->ExceptionCheck()) return 0;
     const jsize count = options ? env->GetArrayLength(options) : 0;
-    std::vector<std::string> storage(static_cast<size_t>(count));
-    std::vector<const char *> argv(static_cast<size_t>(count));
+    std::vector<std::string> storage;
+    storage.reserve(static_cast<size_t>(count));
     for (jsize i = 0; i < count; ++i) {
         auto value = static_cast<jstring>(env->GetObjectArrayElement(options, i));
-        storage[i] = jstringToUtf8(env, value);
-        argv[i] = storage[i].c_str();
+        storage.push_back(jstringToUtf8(env, value));
         env->DeleteLocalRef(value);
     }
+
+    std::lock_guard<std::mutex> createLock(g_instanceCreateMutex);
+    std::vector<const char *> argv;
+    argv.reserve(storage.size());
+    for (const std::string &argument : storage) {
+        argv.push_back(argument.c_str());
+    }
     libvlc_instance_t *instance = g_api.p_libvlc_new(
-        count, count > 0 ? argv.data() : nullptr);
+        static_cast<int>(argv.size()),
+        argv.empty() ? nullptr : argv.data());
     return toHandle(instance);
 }
 
@@ -894,8 +862,51 @@ JNIEXPORT jobjectArray JNICALL Java_cn_enaium_vlc_VlcJni_nativeMediaTracks(
     return result;
 }
 
+JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeAttachMediaEvents(
+        JNIEnv *env, jobject, jlong mediaHandle, jobject callback) {
+    ensureVm(env);
+    auto *media = fromHandle<libvlc_media_t>(mediaHandle);
+    if (!media || !callback) return 0;
+    auto *context = new MediaEventContext();
+    context->vm = g_vm;
+    context->callback = env->NewGlobalRef(callback);
+    if (!context->callback) {
+        delete context;
+        return 0;
+    }
+    jclass cls = env->GetObjectClass(callback);
+    context->onEvent = env->GetMethodID(cls, "onEvent", "(IJDII)V");
+    env->DeleteLocalRef(cls);
+    if (!context->onEvent) {
+        env->DeleteGlobalRef(context->callback);
+        delete context;
+        return 0;
+    }
+    context->manager = g_api.p_libvlc_media_event_manager(media);
+    if (context->manager) {
+        for (int type : kMediaEventTypes) {
+            g_api.p_libvlc_event_attach(context->manager, type, mediaEventCallback, context);
+        }
+    }
+    return toHandle(context);
+}
+
+JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativeReleaseMediaEvents(
+        JNIEnv *env, jobject, jlong handle) {
+    auto *context = fromHandle<MediaEventContext>(handle);
+    if (!context) return;
+    if (context->manager) {
+        for (int type : kMediaEventTypes) {
+            g_api.p_libvlc_event_detach(context->manager, type, mediaEventCallback, context);
+        }
+    }
+    if (context->callback) env->DeleteGlobalRef(context->callback);
+    delete context;
+}
+
 JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreatePlayer(
         JNIEnv *env, jobject, jlong instanceHandle, jobject callback) {
+    ensureVm(env);
     auto *instance = fromHandle<libvlc_instance_t>(instanceHandle);
     if (!instance || !callback) return 0;
     auto *context = new PlayerContext();
@@ -932,8 +943,14 @@ JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativeReleasePlayer(
             g_api.p_libvlc_event_detach(context->manager, type, mediaPlayerEventCallback, context);
         }
     }
+    // Release the player before tearing down the video callbacks and their
+    // buffers: libvlc_media_player_release() stops the vout thread, which may
+    // still call the lock/display callbacks while stopping.
+    if (context->player) {
+        g_api.p_libvlc_media_player_release(context->player);
+        context->player = nullptr;
+    }
     clearVideoSink(env, context);
-    if (context->player) g_api.p_libvlc_media_player_release(context->player);
     if (context->callback) env->DeleteGlobalRef(context->callback);
     delete context;
 }

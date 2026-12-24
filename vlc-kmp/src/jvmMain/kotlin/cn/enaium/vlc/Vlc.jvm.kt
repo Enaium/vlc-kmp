@@ -13,13 +13,14 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.emptyFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 private const val EVENT_BUFFER = 64
 
 private object EventCodes {
     const val MediaMetaChanged = 0
+    const val MediaSubItemAdded = 1
     const val MediaDurationChanged = 2
     const val MediaParsedChanged = 3
     const val MediaStateChanged = 5
@@ -57,6 +58,7 @@ private class JvmEventCallback(
             EventCodes.MediaMetaChanged ->
                 VlcEvent.MediaMetaChanged(VlcMeta.entries.getOrNull(intValue) ?: VlcMeta.Title)
 
+            EventCodes.MediaSubItemAdded -> VlcEvent.MediaSubItemAdded(null)
             EventCodes.MediaDurationChanged -> VlcEvent.MediaDurationChanged(longValue)
             EventCodes.MediaParsedChanged -> VlcEvent.MediaParsedChanged(VlcParsedStatus.fromCode(intValue))
             EventCodes.MediaStateChanged -> VlcEvent.MediaStateChanged(VlcState.fromCode(intValue))
@@ -88,7 +90,7 @@ private class JvmEventCallback(
 
             EventCodes.MediaPlayerMuted -> VlcEvent.PlayerMuted(true)
             EventCodes.MediaPlayerUnmuted -> VlcEvent.PlayerMuted(false)
-            EventCodes.MediaPlayerAudioVolume -> VlcEvent.PlayerAudioVolume(doubleValue.toInt())
+            EventCodes.MediaPlayerAudioVolume -> VlcEvent.PlayerAudioVolume((doubleValue * 100.0).roundToInt())
             EventCodes.MediaPlayerChapterChanged -> VlcEvent.PlayerChapterChanged(intValue)
             else -> null
         }
@@ -176,11 +178,14 @@ private class JvmVlcMedia(
     private val handle: Long,
 ) : VlcMedia {
     private val closed = AtomicBoolean(false)
+    private val flow = MutableSharedFlow<VlcEvent>(
+        extraBufferCapacity = EVENT_BUFFER,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val callback = JvmEventCallback(flow)
+    private val eventContext = VlcJni.nativeAttachMediaEvents(handle, callback)
 
-    // Media events are attached by the native backend on Android/Native. The
-    // JVM bridge keeps the media handle scalar and exposes player events;
-    // metadata is available synchronously through getMeta/tracks.
-    override val events: Flow<VlcEvent> = emptyFlow()
+    override val events: Flow<VlcEvent> = flow.asSharedFlow()
 
     override val mrl: String? get() = VlcJni.nativeMediaMrl(requireHandle())
     override val state: VlcState get() = VlcState.fromCode(VlcJni.nativeMediaState(requireHandle()))
@@ -228,6 +233,7 @@ private class JvmVlcMedia(
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
+            if (eventContext != 0L) VlcJni.nativeReleaseMediaEvents(eventContext)
             VlcJni.nativeReleaseMedia(handle)
         }
     }
@@ -236,6 +242,8 @@ private class JvmVlcMedia(
         if (closed.get()) throw VlcException("VLC media is closed")
         return handle
     }
+
+    fun belongsTo(engine: JvmVlcEngine): Boolean = this.engine === engine
 }
 
 private class JvmVlcMediaPlayer(private val engine: JvmVlcEngine) : VlcMediaPlayer {
@@ -258,7 +266,11 @@ private class JvmVlcMediaPlayer(private val engine: JvmVlcEngine) : VlcMediaPlay
         set(value) {
             when (value) {
                 null -> VlcJni.nativePlayerSetMedia(requireHandle(), 0L)
-                is JvmVlcMedia -> VlcJni.nativePlayerSetMedia(requireHandle(), value.requireHandle())
+                is JvmVlcMedia -> {
+                    if (!value.belongsTo(engine)) throw VlcException("Media belongs to a different engine")
+                    VlcJni.nativePlayerSetMedia(requireHandle(), value.requireHandle())
+                }
+
                 else -> throw VlcException("Media belongs to a different backend")
             }
             mediaRef = value
@@ -387,6 +399,8 @@ private class JvmVlcMediaPlayer(private val engine: JvmVlcEngine) : VlcMediaPlay
         return handle
     }
 
+    fun belongsTo(engine: JvmVlcEngine): Boolean = this.engine === engine
+
     private fun trackDescriptions(type: Int): List<VlcTrackDescription> {
         val flat = VlcJni.nativePlayerTrackDescriptions(requireHandle(), type)
         if (flat.size < 2) return emptyList()
@@ -406,11 +420,15 @@ private class JvmVlcMediaList(private val engine: JvmVlcEngine) : VlcMediaList {
 
     override fun add(media: VlcMedia) {
         val native = media as? JvmVlcMedia ?: throw VlcException("Media belongs to a different backend")
+        if (!native.belongsTo(engine)) throw VlcException("Media belongs to a different engine")
         VlcJni.nativeMediaListAdd(requireHandle(), native.requireHandle())
     }
 
     override fun insert(index: Int, media: VlcMedia) {
         val native = media as? JvmVlcMedia ?: throw VlcException("Media belongs to a different backend")
+        if (!native.belongsTo(engine)) throw VlcException("Media belongs to a different engine")
+        val count = VlcJni.nativeMediaListCount(requireHandle())
+        if (index !in 0..count) throw VlcException("Media list index $index is out of bounds")
         VlcJni.nativeMediaListInsert(requireHandle(), index, native.requireHandle())
     }
 
@@ -433,6 +451,8 @@ private class JvmVlcMediaList(private val engine: JvmVlcEngine) : VlcMediaList {
         if (closed.get()) throw VlcException("VLC media list is closed")
         return handle
     }
+
+    fun belongsTo(engine: JvmVlcEngine): Boolean = this.engine === engine
 }
 
 private class JvmVlcMediaListPlayer(private val engine: JvmVlcEngine) : VlcMediaListPlayer {
@@ -443,17 +463,19 @@ private class JvmVlcMediaListPlayer(private val engine: JvmVlcEngine) : VlcMedia
     override var mediaList: VlcMediaList? = null
         set(value) {
             val native = value as? JvmVlcMediaList
-            if (value != null && native == null) throw VlcException("Media list belongs to a different backend")
-            VlcJni.nativeMediaListPlayerSetMediaList(requireHandle(), native?.requireHandle() ?: 0L)
-            field = value
+                ?: throw VlcException("Media list cannot be null and must belong to this backend")
+            if (!native.belongsTo(engine)) throw VlcException("Media list belongs to a different engine")
+            VlcJni.nativeMediaListPlayerSetMediaList(requireHandle(), native.requireHandle())
+            field = native
         }
 
     override var mediaPlayer: VlcMediaPlayer? = null
         set(value) {
             val native = value as? JvmVlcMediaPlayer
-            if (value != null && native == null) throw VlcException("Media player belongs to a different backend")
-            VlcJni.nativeMediaListPlayerSetMediaPlayer(requireHandle(), native?.requireHandle() ?: 0L)
-            field = value
+                ?: throw VlcException("Media player cannot be null and must belong to this backend")
+            if (!native.belongsTo(engine)) throw VlcException("Media player belongs to a different engine")
+            VlcJni.nativeMediaListPlayerSetMediaPlayer(requireHandle(), native.requireHandle())
+            field = native
         }
 
     private var playbackModeValue: VlcPlaybackMode = VlcPlaybackMode.Default
@@ -465,11 +487,25 @@ private class JvmVlcMediaListPlayer(private val engine: JvmVlcEngine) : VlcMedia
             playbackModeValue = value
         }
 
-    override fun play() = VlcJni.nativeMediaListPlayerPlay(requireHandle())
+    override fun play() {
+        val handle = requireHandle()
+        requireMediaList()
+        VlcJni.nativeMediaListPlayerPlay(handle)
+    }
+
     override fun pause() = VlcJni.nativeMediaListPlayerPause(requireHandle())
     override fun stop() = VlcJni.nativeMediaListPlayerStop(requireHandle())
-    override fun next() = VlcJni.nativeMediaListPlayerNext(requireHandle())
-    override fun previous() = VlcJni.nativeMediaListPlayerPrevious(requireHandle())
+    override fun next() {
+        val handle = requireHandle()
+        requireMediaList()
+        VlcJni.nativeMediaListPlayerNext(handle)
+    }
+
+    override fun previous() {
+        val handle = requireHandle()
+        requireMediaList()
+        VlcJni.nativeMediaListPlayerPrevious(handle)
+    }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
@@ -480,5 +516,9 @@ private class JvmVlcMediaListPlayer(private val engine: JvmVlcEngine) : VlcMedia
     private fun requireHandle(): Long {
         if (closed.get()) throw VlcException("VLC media list player is closed")
         return handle
+    }
+
+    private fun requireMediaList() {
+        if (mediaList == null) throw VlcException("No media list is set on the list player")
     }
 }

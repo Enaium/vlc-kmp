@@ -30,11 +30,18 @@ internal object VlcJni {
 
     init {
         NativeLoader.load()
+        // Android's libVLC uses HOME for its config/cache directories. The
+        // platform's default LibVLC wrapper sets this from a Context; without
+        // one, java.io.tmpdir is the app's writable cache directory.
+        if (System.getProperty("java.vm.name").orEmpty().contains("Dalvik", ignoreCase = true)) {
+            System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let(::nativeSetHome)
+        }
     }
 
     external fun nativeVersion(): String
     external fun nativeLastError(): String?
     external fun nativeClearError()
+    external fun nativeSetHome(path: String)
 
     external fun nativeCreateInstance(options: Array<String>): Long
     external fun nativeReleaseInstance(handle: Long)
@@ -52,6 +59,8 @@ internal object VlcJni {
     external fun nativeMediaSetMeta(media: Long, meta: Int, value: String): Boolean
     external fun nativeMediaParse(media: Long, timeoutMs: Long): Boolean
     external fun nativeMediaTracks(media: Long): Array<Any?>
+    external fun nativeAttachMediaEvents(media: Long, callback: VlcEventCallback): Long
+    external fun nativeReleaseMediaEvents(context: Long)
 
     external fun nativeCreatePlayer(instance: Long, callback: VlcEventCallback): Long
     external fun nativeReleasePlayer(handle: Long)

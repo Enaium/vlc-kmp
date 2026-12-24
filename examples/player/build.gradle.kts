@@ -1,33 +1,12 @@
 @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalWasmDsl::class)
 
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.android.kmp.library)
 }
 
-val hostOsName = System.getProperty("os.name").orEmpty().lowercase()
-val defaultVlcLibraryDir: String? = when {
-    hostOsName.contains("mac") -> "/Applications/VLC.app/Contents/MacOS/lib"
-        .takeIf { File(it, "libvlc.dylib").isFile }
-        ?: listOf("/opt/homebrew/lib", "/usr/local/lib")
-            .firstOrNull { File(it, "libvlc.dylib").isFile }
-
-    hostOsName.contains("linux") -> listOf(
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu",
-        "/usr/lib64",
-        "/usr/lib",
-    ).firstOrNull { File(it, "libvlc.so").isFile }
-
-    else -> null
-}
-
-val vlcLibraryDir: String? = providers.gradleProperty("vlc.library.dir").orNull
-    ?: providers.environmentVariable("VLC_LIBRARY_DIR").orNull
-    ?: defaultVlcLibraryDir
 
 kotlin {
     jvm {
@@ -64,14 +43,6 @@ kotlin {
         browser()
     }
 
-    targets.withType<KotlinNativeTarget>().configureEach {
-        if (!name.startsWith("androidNative") && vlcLibraryDir != null) {
-            binaries.configureEach { linkerOpts("-L$vlcLibraryDir") }
-            if (name.startsWith("macos") || name.startsWith("linux")) {
-                binaries.configureEach { linkerOpts("-Wl,-rpath,$vlcLibraryDir") }
-            }
-        }
-    }
 
     sourceSets {
         commonMain {

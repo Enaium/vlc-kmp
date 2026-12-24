@@ -15,7 +15,7 @@ import java.nio.file.Files
  * Desktop JVM entry point.
  *
  * ```text
- * --file <path>    media file or URL (defaults to the bundled sample.webm)
+ * --file <path>    media file or URL (defaults to the bundled sample.mp4)
  * --frames <n>     exit after n frames (headless CI)
  * --no-audio       use the null audio output
  * ```

@@ -20,7 +20,7 @@ import org.junit.jupiter.api.assertDoesNotThrow
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class VlcJvmTest {
@@ -30,10 +30,38 @@ class VlcJvmTest {
             .toURI()
             .path
 
+    private fun engineOptions(vararg extra: String): List<String> = buildList {
+        add("--avcodec-hw=none")
+        // VideoToolbox is a separate decoder module on macOS and must be
+        // disabled explicitly; its repeated init/teardown can crash VLC's
+        // module_unneed() path in the test JVM.
+        if (System.getProperty("os.name").orEmpty().lowercase().contains("mac")) {
+            add("--no-videotoolbox")
+        }
+        addAll(extra)
+    }
+
+    @Test
+    fun `jni bridge loads statically linked libVLC`() {
+        assertTrue(Vlc.version.startsWith("3.0.24"), "expected bundled libVLC 3.0.24, got ${Vlc.version}")
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        val os = when {
+            osName.contains("mac") || osName.contains("darwin") -> "darwin"
+            osName.contains("linux") -> "linux"
+            else -> "windows"
+        }
+        val arch = System.getProperty("os.arch").orEmpty().lowercase().let {
+            if (it.contains("aarch64") || it.contains("arm64")) "aarch64" else "x86_64"
+        }
+        val classifier = "$os-$arch"
+        val runtimeArchive = javaClass.getResource("/cn/enaium/vlc/native/$classifier/vlc-runtime.zip")
+        assertEquals(null, runtimeArchive, "JNI artifact must not contain a dynamic VLC runtime archive")
+    }
+
     @Test
     fun `version and capabilities are reported`() {
         assertTrue(Vlc.version.isNotBlank())
-        val engine = Vlc.create(listOf("--vout=dummy", "--aout=dummy"))
+        val engine = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
         try {
             assertEquals(Vlc.platform, engine.capabilities.platform)
             assertTrue(engine.capabilities.nativeLibVlc)
@@ -44,13 +72,22 @@ class VlcJvmTest {
     }
 
     @Test
-    fun `media metadata and tracks are readable`() {
-        val engine = Vlc.create(listOf("--vout=dummy", "--aout=dummy"))
+    fun `media metadata and tracks are readable`() = runBlocking {
+        val engine = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
         try {
             val media = engine.createMedia(samplePath())
             try {
                 assertContains(media.mrl.orEmpty(), "sample.mp4")
+                val parsed = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeout(10_000) {
+                        media.events.first { event ->
+                            event is VlcEvent.MediaParsedChanged &&
+                                event.status == VlcParsedStatus.Done
+                        }
+                    }
+                }
                 assertTrue(media.parse(10_000))
+                assertTrue(parsed.await() is VlcEvent.MediaParsedChanged)
                 assertTrue(media.tracks().isNotEmpty(), "expected at least one track")
             } finally {
                 media.close()
@@ -61,8 +98,45 @@ class VlcJvmTest {
     }
 
     @Test
+    fun `closed player and media reject access`() {
+        val engine = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
+        val media = engine.createMedia(samplePath())
+        val player = engine.createMediaPlayer()
+        player.close()
+        media.close()
+        engine.close()
+        assertFailsWith<VlcException> { player.state }
+        assertFailsWith<VlcException> { media.mrl }
+    }
+
+    @Test
+    fun `list player rejects null and cross-engine objects`() {
+        val first = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
+        val second = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
+        val list = first.createMediaList()
+        val listPlayer = first.createMediaListPlayer()
+        try {
+            assertFailsWith<VlcException> { listPlayer.play() }
+            listPlayer.mediaList = list
+            assertFailsWith<VlcException> { listPlayer.mediaList = null }
+
+            val foreign = second.createMedia(samplePath())
+            try {
+                assertFailsWith<VlcException> { list.add(foreign) }
+            } finally {
+                foreign.close()
+            }
+        } finally {
+            listPlayer.close()
+            list.close()
+            first.close()
+            second.close()
+        }
+    }
+
+    @Test
     fun `player emits a playing event`() = runBlocking {
-        val engine = Vlc.create(listOf("--vout=dummy", "--aout=dummy"))
+        val engine = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
         val media = engine.createMedia(samplePath())
         val player = engine.createMediaPlayer()
         try {
@@ -83,7 +157,7 @@ class VlcJvmTest {
 
     @Test
     fun `playback restarts after end`() = runBlocking {
-        val engine = Vlc.create(listOf("--vout=dummy", "--aout=dummy"))
+        val engine = Vlc.create(engineOptions("--vout=dummy", "--aout=dummy"))
         val media = engine.createMedia(samplePath())
         val player = engine.createMediaPlayer()
         try {
@@ -124,7 +198,7 @@ class VlcJvmTest {
 
     @Test
     fun `auto video sink negotiates decoded frames`() = runBlocking {
-        val engine = Vlc.create(listOf("--aout=dummy", "--avcodec-hw=none"))
+        val engine = Vlc.create(engineOptions("--aout=dummy"))
         val media = engine.createMedia(samplePath())
         val player = engine.createMediaPlayer()
         val frameWidth = AtomicInteger(0)
@@ -146,7 +220,9 @@ class VlcJvmTest {
 
     @Test
     fun `player plays the sample and advances time`() = runBlocking {
-        val engine = Vlc.create(listOf("--vout=dummy", "--aout=dummy", "--no-video-title-show"))
+        val engine = Vlc.create(
+            engineOptions("--vout=dummy", "--aout=dummy", "--no-video-title-show"),
+        )
         val media = engine.createMedia(samplePath())
         val player = engine.createMediaPlayer()
         try {
@@ -168,7 +244,7 @@ class VlcJvmTest {
             assertTrue(player.duration > 0, "duration should be known")
             assertTrue(player.time > 0 || player.state == VlcState.Ended, "playback did not advance")
             player.volume = 50
-            assertTrue(player.volume >= 0)
+            assertTrue(player.volume in 0..100)
         } finally {
             assertDoesNotThrow { player.close() }
             assertDoesNotThrow { media.close() }

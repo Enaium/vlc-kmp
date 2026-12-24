@@ -1,5 +1,7 @@
 @file:Suppress("DEPRECATION")
 
+import cn.enaium.vlc.build.VlcStatic
+import java.io.File
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
@@ -16,14 +18,10 @@ group = rootProject.group
 version = rootProject.version
 
 // Public headers come from the pinned libVLC 3.0.24 submodule
-// (6de05adcbaf2e8b85fe86aad4169393098628119). The runtime library is supplied
-// by the platform (VLC.app/Homebrew, libvlc-dev, the VLC Windows SDK, or the
-// Android libvlc AAR).
-val vlcHeaders = rootProject.file("vlc/include")
+// (6de05adcbaf2e8b85fe86aad4169393098628119) under vlc/.
+// Native klibs (desktop and Android) contain the statically compiled libVLC
+// archive (libvlc, libvlccore, plugins and their static dependencies).
 val vlcShimDir = project.file("src/nativeInterop/cinterop")
-
-val vlcLibraryDir: String? = providers.gradleProperty("vlc.library.dir").orNull
-    ?: providers.environmentVariable("VLC_LIBRARY_DIR").orNull
 
 kotlin {
     // ==================== JVM ====================
@@ -85,14 +83,25 @@ kotlin {
     }
     val nativeMainSourceSet = sourceSets.getByName("nativeMain")
     targets.withType<KotlinNativeTarget>().configureEach {
+        val targetName = name
+        val staticSlug = VlcStatic.slugForKotlinTarget(targetName)
+            ?: error("Unsupported native target for VLC static library: $targetName")
         compilations.getByName("main").apply {
             defaultSourceSet.dependsOn(nativeMainSourceSet)
+            val staticDir = VlcStatic.resolveDir(project, staticSlug)
+            val defFile = layout.buildDirectory
+                .file("generated/vlc-cinterop/$targetName/vlc.def")
+                .get().asFile
+            val staticBuild = VlcStatic.registerBuildTask(project, staticSlug)
+            val generateDef = VlcStatic.registerDefTask(project, targetName, staticDir, defFile)
+            generateDef.configure { dependsOn(staticBuild) }
             cinterops.create("vlc") {
-                defFile(project.file("src/nativeInterop/cinterop/vlc.def"))
-                includeDirs(vlcHeaders, vlcShimDir)
-                if (vlcLibraryDir != null) {
-                    linkerOpts("-L$vlcLibraryDir")
-                }
+                defFile(defFile)
+                includeDirs(File(staticDir, "vlc-prefix/include"), vlcShimDir)
+            }
+            val cinteropTask = "cinteropVlc${targetName.replaceFirstChar { it.uppercase() }}"
+            tasks.matching { it.name == cinteropTask }.configureEach {
+                dependsOn(staticBuild, generateDef)
             }
         }
     }
@@ -149,33 +158,8 @@ kotlin {
     }
 
     // ==================== Native tests ====================
-    // Only the host target is runnable. The host libVLC prefix is used for
-    // linking and as an rpath so the test executable finds the runtime.
-    val hostOsName = System.getProperty("os.name").orEmpty().lowercase()
-    if (hostOsName.contains("mac") || hostOsName.contains("darwin")) {
-        val libraryDir = vlcLibraryDir ?: "/Applications/VLC.app/Contents/MacOS/lib"
-        targets.withType<KotlinNativeTarget>().configureEach {
-            if (name.startsWith("macos")) {
-                binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable>().configureEach {
-                    linkerOpts("-L$libraryDir", "-Wl,-rpath,$libraryDir")
-                }
-            }
-        }
-    }
-    if (hostOsName.contains("linux")) {
-        val arch = System.getProperty("os.arch").orEmpty().lowercase()
-        val libraryDir = vlcLibraryDir ?: when {
-            arch.contains("aarch64") -> "/usr/lib/aarch64-linux-gnu"
-            else -> "/usr/lib/x86_64-linux-gnu"
-        }
-        targets.withType<KotlinNativeTarget>().configureEach {
-            if (name.startsWith("linux")) {
-                binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.TestExecutable>().configureEach {
-                    linkerOpts("-L$libraryDir")
-                }
-            }
-        }
-    }
+    // The statically linked VLC archive is packaged inside each desktop
+    // native klib, so test executables need no VLC search path or rpath.
 }
 
 // ==================== Publishing ====================
@@ -192,9 +176,10 @@ mavenPublishing {
     pom {
         name.set("vlc-kmp")
         description.set(
-            "Kotlin Multiplatform bindings for libVLC 3.0.24. Desktop and Android " +
-                "targets bind the libVLC C ABI through cinterop or JNI; js and wasmJs " +
-                "provide the same public playback API on HTMLMediaElement.",
+            "Kotlin Multiplatform bindings for libVLC 3.0.24. JNI artifacts link one " +
+                "self-contained JNI dynamic library; native klibs embed the statically " +
+                "compiled libVLC archive; js and wasmJs provide the playback API on " +
+                "HTMLMediaElement.",
         )
         url.set("https://github.com/Enaium/vlc-kmp")
         inceptionYear.set("2026")

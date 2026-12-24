@@ -4,9 +4,18 @@ Kotlin Multiplatform bindings for **libVLC 3.0.24**, with one public API across
 desktop, Android and the browser.
 
 The repository pins VLC at commit
-`6de05adcbaf2e8b85fe86aad4169393098628119` (VLC 3.0.24) through the `vlc`
-git submodule. Native/JVM bindings use the libVLC C ABI; `js` and `wasmJs`
-implement the same playback surface on `HTMLMediaElement`.
+`6de05adcbaf2e8b85fe86aad4169393098628119` (VLC 3.0.24) through the
+`vlc` git submodule.
+Native/JVM bindings use the libVLC C ABI; `js` and `wasmJs` implement the same
+playback surface on `HTMLMediaElement`.
+
+Desktop JVM artifacts link one self-contained `libvlc_jni` dynamic library
+containing libVLC, libvlccore, static plugins and their static third-party
+dependencies. Desktop and Android Native klibs embed the static
+`libvlc-full-static.a` archive directly (Kotlin/Native cinterop
+`staticLibraries`). Android JVM packages one self-contained `libvlc_jni.so` per
+ABI. No dynamic runtime archive, extraction, rpath setup or manual library copy
+is required anywhere.
 
 ## Platform matrix
 
@@ -42,11 +51,19 @@ flowchart TB
 
 ## Repository layout
 
-- `vlc/` — pinned VLC source submodule; only `include/vlc` is consumed by cinterop.
+- `vlc/` — pinned VLC source submodule.
+- `scripts/build-vlc-static.sh` — builds static libVLC, static plugins and
+  static contrib dependencies for each target and combines them into
+  `libvlc-full-static.a`.
 - `vlc-kmp/` — the multiplatform library.
-- `jni/vlc_jni.cpp` — libVLC JNI bridge, loaded by desktop and Android JVM.
-- `jni/jvm/<classifier>/` — per-host JNI artifacts published to Maven Central.
-- `jni/android-jvm/` — Android AAR packaging `libvlc_jni.so` for four ABIs.
+- `buildSrc/` — Gradle tasks that build/inject the static libVLC archive into
+  JNI and cinterop klibs.
+- `jni/vlc_jni.cpp` — libVLC JNI bridge linked directly into one
+  self-contained dynamic library.
+- `jni/jvm/<classifier>/` — per-host JNI artifacts containing only
+  `libvlc_jni` + linked static VLC, published to Maven Central.
+- `jni/android-jvm/` — Android AAR packaging one self-contained
+  `libvlc_jni.so` per ABI.
 - `examples/player/` — SDL3 + Dear ImGui player for JVM, native, Android and wasm.
 - `.github/workflows/` — build/test and publish pipelines.
 
@@ -92,27 +109,51 @@ engine.close()
 `protocols`, etc. The browser backend reports the actual subset it implements
 rather than silently accepting unsupported calls.
 
-### Desktop runtime
+### Static VLC build and linking
 
-The Kotlin artifacts do not bundle libVLC on desktop. Install VLC with the
-platform package manager and make sure the shared library is discoverable:
+`scripts/build-vlc-static.sh` compiles VLC 3.0.24 from the pinned source
+together with static contrib libraries (FFmpeg, fribidi, libxml2, libplacebo,
+soxr and their dependencies) using `--disable-shared --enable-static
+--disable-vlc`. It builds a static module table (`vlc_static_modules`), links
+the plugin archives together with `libvlc.a`, `libvlccore.a` and contrib
+archives, and writes `libvlc-full-static.a` plus linker metadata. Optional
+utility filter/visualization modules are pruned like VLC's official static
+build to avoid duplicate symbols and keep the archive smaller. On Linux and
+Windows the optional C++ adaptive streaming plugin is also omitted because it
+references libstdc++ symbols newer than the GCC 8/9 runtimes bundled with
+Kotlin/Native's native sysroots.
 
-- macOS: `/Applications/VLC.app/Contents/MacOS/lib/libvlc.dylib` is found
-  automatically, including the bundled plugin path.
-- Linux: install `libvlc-dev` (or the libVLC runtime package); the JNI bridge
-  tries `libvlc.so.5` and `libvlc.so`.
-- Windows: install VLC under `C:\Program Files\VideoLAN\VLC`, or set
-  `VLC_LIBRARY_DIR`.
+Each Gradle task lazily invokes the script for its target under
+`build/vlc-static/<target>/`:
 
-Override the search with:
+- **JNI** (`vlc-kmp-jni-jvm-*` and Android AAR): CMake links
+  `libvlc-full-static.a` into **one** `libvlc_jni` shared library. The result
+  depends only on OS system libraries/frameworks; there is no `libvlc.so`,
+  `vlc-runtime.zip`, extraction step, plugin path or rpath setup.
+- **Kotlin/Native** (`macosArm64`, `macosX64`, `linuxX64`, `linuxArm64`,
+  `mingwX64`, `androidNative*`): the generated cinterop definition uses
+  `staticLibraries = libvlc-full-static.a` and `libraryPaths = <target dir>`
+  plus the target's linker options. Kotlin/Native embeds the archive directly
+  in the target klib (`default/targets/<target>/included/`), and final
+  executables link it statically. `-u vlc_static_modules` ensures the static
+  plugin table is retained by ELF/COFF linkers as well as Mach-O.
 
-```bash
-export VLC_LIBRARY_PATH=/path/to/lib/libvlc.so
-export VLC_PLUGIN_PATH=/path/to/vlc/plugins   # optional
+The generated build outputs contain:
+
+```text
+build/vlc-static/<slug>/
+  libvlc-full-static.a
+  linker-options.txt
+  cmake/vlc-static.cmake
+  vlc-prefix/include/...
 ```
 
-The JNI bridge `dlopen`s libVLC at runtime, so a missing runtime produces a
-single `UnsatisfiedLinkError` naming the attempted paths.
+Override a prebuilt target with
+`-Pvlc.static.dir.<slug>=/path` or `VLC_STATIC_DIR_<SLUG>=/path` (for example
+`vlc.static.dir.macos-arm64`); `VLC_STATIC_FORCE=1` rebuilds a cached target.
+`vlc-kmp-jni-jvm-*` jars contain only `cn/enaium/vlc/native/<classifier>/libvlc_jni`
+and `NativeLoader` loads that single shared library (extracting just the
+library file from the jar to a temp directory when needed).
 
 ### Android
 
@@ -120,15 +161,14 @@ single `UnsatisfiedLinkError` naming the attempted paths.
 implementation("cn.enaium.vlc:vlc-kmp:1.0.0-fixed.3.0.24")
 ```
 
-The Android variant depends on `org.videolan.android:libvlc-all`, which ships
-`libvlc.so` and plugins for `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`.
-The bridge itself is packaged as `libvlc_jni.so` for the same four ABIs. A
-locally built runtime can be bundled instead with `VLC_ANDROID_LIBS_DIR`
-(layout: `<abi>/libvlc.so`).
+The Android AAR no longer depends on `org.videolan.android:libvlc-all`. Each
+ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) gets one self-contained
+`libvlc_jni.so` with libvlc, libvlccore, plugins and static dependencies linked
+in. `libvlc-all`'s separate `libvlc.so` is not packaged.
 
-For `androidNative*` targets the klib binds the 3.0.24 headers. Applications
-must provide `libvlc.so` at link time and runtime, exactly as for any other
-native library.
+For `androidNative*` targets the klib embeds the matching static
+`libvlc-full-static.a` archive using Kotlin/Native cinterop `staticLibraries`,
+exactly like the desktop native targets.
 
 ### Browser
 
@@ -173,9 +213,10 @@ SDL_VIDEO_DRIVER=dummy VLC_KMP_FRAMES=120 VLC_KMP_NO_AUDIO=1 \
   ./examples/player/build/bin/macosArm64/debugExecutable/player.kexe
 ```
 
-The host libVLC prefix is auto-detected (`/Applications/VLC.app/...` on macOS,
-multiarch paths on Linux) and added as link search path/rpath. Override with
-`-Pvlc.library.dir=/path/to/lib` or `VLC_LIBRARY_DIR`.
+The native example links the static VLC archive embedded in the
+`vlc-kmp` klib. There is no `vlc-runtime/` directory, rpath or plugin
+environment variable: the executable is self-contained (apart from OS system
+libraries such as macOS frameworks).
 
 ### Android
 
@@ -184,7 +225,9 @@ multiarch paths on Linux) and added as link search path/rpath. Override with
 adb install examples/player/android/build/outputs/apk/debug/android-debug.apk
 ```
 
-The APK contains SDL, ImGui, the JNI bridge, libVLC and plugins for four ABIs.
+The APK contains SDL, ImGui and one self-contained `libvlc_jni.so` per ABI
+(`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) with libVLC, plugins and static
+dependencies linked in; no separate `libvlc.so` is packaged.
 
 ### Browser
 
@@ -209,7 +252,14 @@ Requirements:
 - Kotlin/Native toolchain downloaded by Gradle
 - Android SDK with NDK 27+ and `compileSdk 37` for the example (library targets use 36)
 - CMake 3.16+ and a C++17 compiler for the JNI bridge
-- libVLC, or VLC.app/installed VLC, for native tests and examples
+- Static VLC build prerequisites: `make`, autoconf/automake/libtool, `pkg-config`,
+  `python3`, `meson`, `nasm`, `git`, `curl`, `tar`, flex, GNU `bison` 3+,
+  gettext/autopoint, C/C++ compiler
+  (Xcode clang on macOS, GCC/Clang on Linux, MinGW on Windows), and optional
+  cross compilers (`aarch64-linux-gnu-gcc`, `x86_64-w64-mingw32-g++`) when
+  building those targets on another host. No system VLC installation is needed.
+- For Android/build targets, the Android NDK is discovered from `ANDROID_NDK`,
+  `ANDROID_HOME`, or `local.properties`.
 
 Useful checks:
 
@@ -228,6 +278,10 @@ Useful checks:
 The Kotlin bindings and JNI bridge are licensed under **GPL-2.0-or-later**
 (see `LICENSE`). You must also comply with libVLC's own LGPL-2.1+ license,
 the licenses of the VLC plugins you distribute, and the licenses of any
-third-party codecs. `org.videolan.android:libvlc-all` and bundled VLC plugins
-may contain GPL components; do not assume the whole VLC distribution is LGPL.
-The `vlc` submodule is VLC's own source tree and retains its upstream license.
+third-party codecs. The static VLC archives and embedded plugins may contain
+GPL components; do not assume the whole VLC distribution is LGPL.
+The `vlc` submodule is VLC's own source tree and retains its upstream
+license. The static VLC archives and JNI/native artifacts that embed them add
+libVLC, plugin and third-party codec binaries to the published artifacts;
+comply with their LGPL/GPL licenses and ship the required notices when
+redistributing those artifacts.

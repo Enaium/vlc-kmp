@@ -1,10 +1,12 @@
 /*
- * Per-OS/arch JNI artifact: ships libvlc_jni as a classpath resource at
- * /cn/enaium/vlc/native/<classifier>/ for NativeLoader.
+ * Per-OS/arch JNI artifact: ships one self-contained libvlc_jni shared library
+ * (libvlc, libvlccore, plugins and static dependencies linked into it) as a
+ * classpath resource under /cn/enaium/vlc/native/<classifier>/.
  *
  * The module name encodes the classifier (jni-jvm-darwin-aarch64), so this
  * file is identical across the five per-host modules.
  */
+import cn.enaium.vlc.build.VlcStatic
 import org.gradle.internal.os.OperatingSystem
 
 plugins {
@@ -18,6 +20,10 @@ version = rootProject.version
 val classifier = project.name.removePrefix("jni-jvm-")
 val jniOs = classifier.substringBefore('-')
 val jniArch = classifier.substringAfter('-')
+val staticSlug = VlcStatic.slugForClassifier(classifier)
+    ?: error("Unsupported JNI classifier: $classifier")
+val staticDir = VlcStatic.resolveDir(project, staticSlug)
+val vlcStaticBuild = VlcStatic.registerBuildTask(project, staticSlug)
 
 java {
     sourceCompatibility = JavaVersion.VERSION_21
@@ -42,10 +48,16 @@ val cmakeExecutable: String by lazy { resolveCmakeExecutable() }
 val hostOs = OperatingSystem.current()
 val hostArch = System.getProperty("os.arch").lowercase()
 
-// Each artifact is built on its matching runner. macOS cross-builds both
-// slices with Xcode; the JNI bridge has no libVLC link dependency.
+// Each artifact is built on its matching runner. macOS builds arm64 on Apple
+// Silicon and x86_64 on Intel; the JNI bridge has no libVLC link dependency.
+val hostArm64 = hostArch.contains("aarch64") || hostArch.contains("arm64")
 val canBuildHere = when (jniOs) {
-    "darwin" -> hostOs.isMacOsX
+    "darwin" -> hostOs.isMacOsX && when (jniArch) {
+        "aarch64" -> hostArm64
+        "x86_64" -> !hostArm64
+        else -> false
+    }
+
     "linux" -> hostOs.isLinux && when (jniArch) {
         "x86_64" -> !hostArch.contains("aarch64") && !hostArch.contains("arm64")
         "aarch64" -> hostArch.contains("aarch64") || hostArch.contains("arm64")
@@ -70,6 +82,7 @@ val configureJniLibrary by tasks.registering(Exec::class) {
     group = "build"
     description = "cmake-configures libvlc_jni for $classifier."
     onlyIf { canBuildHere }
+    if (canBuildHere) dependsOn(vlcStaticBuild)
     val outDir = nativeOutputDir.get().asFile
     val buildDir = cmakeBuildDir.get().asFile
     doFirst {
@@ -97,7 +110,8 @@ val configureJniLibrary by tasks.registering(Exec::class) {
             cmakeExecutable,
             rootProject.file("jni").absolutePath,
             "-DCMAKE_BUILD_TYPE=Release",
-            "-DVLC_SOURCE_DIR=${rootProject.file("vlc").absolutePath}",
+            "-DVLC_SOURCE_DIR=${File(staticDir, "vlc-prefix").absolutePath}",
+            "-DVLC_STATIC_CONFIG=${File(staticDir, "cmake/vlc-static.cmake").absolutePath}",
             "-DJNI_INCLUDE_DIR=$javaHome/include",
             "-DJNI_INCLUDE_DIR_PLATFORM=$javaHome/include/$jniPlatform",
             "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=${outDir.absolutePath}",
@@ -118,7 +132,11 @@ val buildJniLibrary by tasks.registering(Exec::class) {
     commandLine(cmakeExecutable, "--build", ".", "--config", "Release")
     inputs.file(rootProject.file("jni/CMakeLists.txt"))
     inputs.file(rootProject.file("jni/vlc_jni.cpp"))
-    inputs.dir(rootProject.file("vlc/include"))
+    if (canBuildHere) {
+        inputs.file(VlcStatic.archive(staticDir))
+        inputs.file(File(staticDir, "cmake/vlc-static.cmake"))
+        inputs.dir(File(staticDir, "vlc-prefix/include"))
+    }
     outputs.file(nativeOutputDir.map { it.file(libFile) })
 }
 
@@ -141,8 +159,9 @@ mavenPublishing {
     pom {
         name.set("vlc-kmp-jni-jvm-$classifier")
         description.set(
-            "Prebuilt JNI bridge (libvlc_jni) for vlc-kmp on $jniOs/$jniArch. " +
-                "Loaded automatically by NativeLoader; libVLC is resolved at runtime.",
+            "Self-contained JNI bridge (libvlc_jni) with statically linked libvlc, libvlccore, " +
+                "plugins and third-party dependencies for vlc-kmp on $jniOs/$jniArch. " +
+                "One dynamic library; no separate VLC runtime is required.",
         )
         url.set("https://github.com/Enaium/vlc-kmp")
         inceptionYear.set("2026")

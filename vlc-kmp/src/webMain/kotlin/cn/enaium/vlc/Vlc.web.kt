@@ -12,11 +12,17 @@
 package cn.enaium.vlc
 
 import kotlinx.browser.document
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import org.w3c.dom.HTMLVideoElement
 import org.w3c.dom.events.Event
 import kotlin.js.ExperimentalWasmJsInterop
@@ -57,20 +63,30 @@ private class WebVlcEngine(externalVideo: HTMLVideoElement?) : VlcEngine {
     override val version: String get() = Vlc.version
     override val capabilities: VlcCapabilities = VlcCapabilities.browser().copy(platform = Vlc.platform)
 
-    override fun createMedia(path: String, options: List<String>): VlcMedia =
-        WebVlcMedia(path, fromLocation = false)
+    override fun createMedia(path: String, options: List<String>): VlcMedia {
+        ensureOpen()
+        return WebVlcMedia(path, fromLocation = false, engine = this)
+    }
 
-    override fun createMediaFromLocation(location: String, options: List<String>): VlcMedia =
-        WebVlcMedia(location, fromLocation = true)
+    override fun createMediaFromLocation(location: String, options: List<String>): VlcMedia {
+        ensureOpen()
+        return WebVlcMedia(location, fromLocation = true, engine = this)
+    }
 
     override fun createMediaPlayer(): VlcMediaPlayer {
-        check(!closed) { "VLC engine is closed" }
+        ensureOpen()
         return WebVlcMediaPlayer(this, externalVideo).also { players += it }
     }
 
-    override fun createMediaList(): VlcMediaList = WebVlcMediaList()
+    override fun createMediaList(): VlcMediaList {
+        ensureOpen()
+        return WebVlcMediaList(this)
+    }
 
-    override fun createMediaListPlayer(): VlcMediaListPlayer = WebVlcMediaListPlayer(this)
+    override fun createMediaListPlayer(): VlcMediaListPlayer {
+        ensureOpen()
+        return WebVlcMediaListPlayer(this)
+    }
 
     override fun lastError(): String? = null
 
@@ -84,11 +100,16 @@ private class WebVlcEngine(externalVideo: HTMLVideoElement?) : VlcEngine {
     internal fun forget(player: WebVlcMediaPlayer) {
         players -= player
     }
+
+    private fun ensureOpen() {
+        if (closed) throw VlcException("VLC engine is closed")
+    }
 }
 
 private class WebVlcMedia(
     val location: String,
     val fromLocation: Boolean,
+    val engine: WebVlcEngine,
 ) : VlcMedia {
     override val events: Flow<VlcEvent> = emptyFlow()
     override val mrl: String get() = location
@@ -106,7 +127,7 @@ private class WebVlcMedia(
 
     override fun tracks(): List<VlcTrackInfo> = emptyList()
 
-    override fun retain(): VlcMedia = WebVlcMedia(location, fromLocation)
+    override fun retain(): VlcMedia = WebVlcMedia(location, fromLocation, engine)
 
     override fun close() = Unit
 }
@@ -156,10 +177,23 @@ private class WebVlcMediaPlayer(
     override var media: VlcMedia?
         get() = mediaRef
         set(value) {
-            mediaRef = value
-            if (value is WebVlcMedia) {
-                video.src = value.location
-                video.load()
+            ensureOpen()
+            when (value) {
+                null -> {
+                    mediaRef = null
+                    video.pause()
+                    video.removeAttribute("src")
+                    video.load()
+                }
+
+                is WebVlcMedia -> {
+                    if (value.engine !== engine) throw VlcException("Media belongs to a different engine")
+                    mediaRef = value
+                    video.src = value.location
+                    video.load()
+                }
+
+                else -> throw VlcException("Media belongs to a different backend")
             }
         }
 
@@ -171,11 +205,12 @@ private class WebVlcMediaPlayer(
             else -> VlcState.Playing
         }
 
-    override val isPlaying: Boolean get() = !video.paused && !video.ended
+    override val isPlaying: Boolean get() = !closed && !video.paused && !video.ended
 
     override var time: Long
         get() = (video.currentTime * 1000.0).toLong()
         set(value) {
+            ensureOpen()
             if (value >= 0) video.currentTime = value / 1000.0
         }
 
@@ -189,6 +224,7 @@ private class WebVlcMediaPlayer(
             }
         }
         set(value) {
+            ensureOpen()
             val duration = video.duration
             if (duration.isFinite() && duration > 0) {
                 video.currentTime = duration * value.coerceIn(0f, 1f)
@@ -201,18 +237,21 @@ private class WebVlcMediaPlayer(
     override var rate: Float
         get() = video.playbackRate.toFloat()
         set(value) {
+            ensureOpen()
             video.playbackRate = value.toDouble().coerceAtLeast(0.01)
         }
 
     override var volume: Int
         get() = (video.volume * 100).toInt()
         set(value) {
+            ensureOpen()
             video.volume = (value.coerceIn(0, 100) / 100.0)
         }
 
     override var muted: Boolean
         get() = video.muted
         set(value) {
+            ensureOpen()
             video.muted = value
         }
 
@@ -263,18 +302,28 @@ private class WebVlcMediaPlayer(
         set(value) = Unit
 
     override fun play() {
-        if (video.src.isEmpty() && media is WebVlcMedia) {
-            video.src = (media as WebVlcMedia).location
+        ensureOpen()
+        val current = mediaRef as? WebVlcMedia
+        if (video.src.isEmpty() && current != null) {
+            video.src = current.location
             video.load()
         }
-        video.play()
+        if (video.ended) video.currentTime = 0.0
+        if (!video.src.isEmpty()) video.play()
     }
 
     override fun setPause(paused: Boolean) {
-        if (paused) video.pause() else video.play()
+        ensureOpen()
+        if (paused) {
+            video.pause()
+        } else if (!video.src.isEmpty()) {
+            if (video.ended) video.currentTime = 0.0
+            video.play()
+        }
     }
 
     override fun stop() {
+        ensureOpen()
         video.pause()
         video.removeAttribute("src")
         video.load()
@@ -296,15 +345,20 @@ private class WebVlcMediaPlayer(
     override fun close() {
         if (closed) return
         closed = true
+        mediaRef = null
         listeners.forEach { (type, listener) -> video.removeEventListener(type, listener) }
         listeners.clear()
         video.pause()
-        if (ownsElement) {
-            video.removeAttribute("src")
-            video.load()
-            video.parentNode?.removeChild(video)
-        }
+        video.removeAttribute("src")
+        video.load()
+        if (ownsElement) video.parentNode?.removeChild(video)
         engine.forget(this)
+    }
+
+    fun belongsTo(engine: WebVlcEngine): Boolean = this.engine === engine
+
+    private fun ensureOpen() {
+        if (closed) throw VlcException("VLC media player is closed")
     }
 
     private fun listen(type: String, handler: (Event) -> Unit) {
@@ -317,17 +371,22 @@ private class WebVlcMediaPlayer(
     }
 }
 
-private class WebVlcMediaList : VlcMediaList {
+private class WebVlcMediaList(
+    private val engine: WebVlcEngine,
+) : VlcMediaList {
     private val items = mutableListOf<VlcMedia>()
 
     override val count: Int get() = items.size
 
     override fun add(media: VlcMedia) {
+        requireOwned(media)
         items += media
     }
 
     override fun insert(index: Int, media: VlcMedia) {
-        items.add(index.coerceIn(0, items.size), media)
+        requireOwned(media)
+        if (index !in 0..items.size) throw VlcException("Media list index $index is out of bounds")
+        items.add(index, media)
     }
 
     override fun remove(index: Int) {
@@ -339,6 +398,13 @@ private class WebVlcMediaList : VlcMediaList {
     override fun clear() = items.clear()
 
     override fun close() = items.clear()
+
+    fun belongsTo(engine: WebVlcEngine): Boolean = this.engine === engine
+
+    private fun requireOwned(media: VlcMedia) {
+        val native = media as? WebVlcMedia ?: throw VlcException("Media belongs to a different backend")
+        if (native.engine !== engine) throw VlcException("Media belongs to a different engine")
+    }
 }
 
 private class WebVlcMediaListPlayer(
@@ -346,56 +412,158 @@ private class WebVlcMediaListPlayer(
 ) : VlcMediaListPlayer {
     private var index = 0
     private var mode = VlcPlaybackMode.Default
+    private var ownsPlayer = false
+    private var closed = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var eventJob: Job? = null
 
     override var mediaList: VlcMediaList? = null
+        set(value) {
+            ensureOpen()
+            val list = value ?: throw VlcException("Media list cannot be null")
+            if (list !is WebVlcMediaList) {
+                throw VlcException("Media list belongs to a different backend")
+            }
+            if (!list.belongsTo(engine)) throw VlcException("Media list belongs to a different engine")
+            field = list
+            index = 0
+        }
+
     override var mediaPlayer: VlcMediaPlayer? = null
+        set(value) {
+            ensureOpen()
+            val player = value ?: throw VlcException("Media player cannot be null")
+            if (player !is WebVlcMediaPlayer) {
+                throw VlcException("Media player belongs to a different backend")
+            }
+            if (!player.belongsTo(engine)) throw VlcException("Media player belongs to a different engine")
+            if (field === player) return
+            eventJob?.cancel()
+            eventJob = null
+            if (field !== player && ownsPlayer) field?.close()
+            ownsPlayer = false
+            field = player
+        }
 
     override var playbackMode: VlcPlaybackMode
         get() = mode
         set(value) {
+            ensureOpen()
             mode = value
         }
 
     override fun play() {
-        val list = mediaList ?: return
-        val player = mediaPlayer ?: engine.createMediaPlayer().also { mediaPlayer = it }
+        ensureOpen()
+        val list = mediaList ?: throw VlcException("No media list is set on the list player")
         if (list.count == 0) return
-        player.media = list.mediaAt(index.coerceIn(0, list.count - 1))
-        player.play()
+        val player = ensurePlayer()
+        index = index.coerceIn(0, list.count - 1)
+        startEventCollector(player)
+        playCurrent()
     }
 
     override fun pause() {
+        ensureOpen()
         mediaPlayer?.pause()
     }
 
     override fun stop() {
+        ensureOpen()
+        eventJob?.cancel()
+        eventJob = null
         mediaPlayer?.stop()
     }
 
     override fun next() {
-        val count = mediaList?.count ?: 0
+        ensureOpen()
+        val count = mediaList?.count ?: throw VlcException("No media list is set on the list player")
         if (count == 0) return
         index = when (mode) {
             VlcPlaybackMode.Repeat -> index
             VlcPlaybackMode.Loop -> (index + 1) % count
-            VlcPlaybackMode.Default -> (index + 1).coerceAtMost(count - 1)
+            VlcPlaybackMode.Default -> {
+                if (index + 1 >= count) return
+                index + 1
+            }
         }
         play()
     }
 
     override fun previous() {
-        val count = mediaList?.count ?: 0
+        ensureOpen()
+        val count = mediaList?.count ?: throw VlcException("No media list is set on the list player")
         if (count == 0) return
         index = when (mode) {
             VlcPlaybackMode.Repeat -> index
             VlcPlaybackMode.Loop -> (index - 1 + count) % count
-            VlcPlaybackMode.Default -> (index - 1).coerceAtLeast(0)
+            VlcPlaybackMode.Default -> {
+                if (index <= 0) return
+                index - 1
+            }
         }
         play()
     }
 
     override fun close() {
-        mediaPlayer?.close()
-        mediaPlayer = null
+        if (closed) return
+        closed = true
+        eventJob?.cancel()
+        eventJob = null
+        scope.cancel()
+        if (ownsPlayer) mediaPlayer?.close()
+        ownsPlayer = false
+    }
+
+    private fun ensureOpen() {
+        if (closed) throw VlcException("VLC media list player is closed")
+    }
+
+    private fun ensurePlayer(): WebVlcMediaPlayer {
+        val current = mediaPlayer
+        if (current is WebVlcMediaPlayer) return current
+        return (engine.createMediaPlayer() as WebVlcMediaPlayer).also {
+            mediaPlayer = it
+            ownsPlayer = true
+        }
+    }
+
+    private fun playCurrent() {
+        val list = mediaList ?: return
+        val player = mediaPlayer ?: return
+        if (list.count == 0) return
+        player.media = list.mediaAt(index)
+        player.play()
+    }
+
+    private fun startEventCollector(player: WebVlcMediaPlayer) {
+        eventJob?.cancel()
+        eventJob = scope.launch {
+            player.events.collect { event ->
+                if (event is VlcEvent.PlayerEndReached) onEndReached()
+            }
+        }
+    }
+
+    private fun onEndReached() {
+        val count = mediaList?.count ?: return
+        if (count == 0) return
+        when (mode) {
+            VlcPlaybackMode.Repeat -> {
+                mediaPlayer?.time = 0
+                mediaPlayer?.play()
+            }
+
+            VlcPlaybackMode.Loop -> {
+                index = (index + 1) % count
+                playCurrent()
+            }
+
+            VlcPlaybackMode.Default -> {
+                if (index + 1 < count) {
+                    index++
+                    playCurrent()
+                }
+            }
+        }
     }
 }

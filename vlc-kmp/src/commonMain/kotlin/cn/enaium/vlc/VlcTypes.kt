@@ -139,7 +139,11 @@ class VlcVideoFrame(
     val format: VlcPixelFormat = VlcPixelFormat.RV32,
 )
 
-/** Receives software-decoded frames. Called on a libVLC video thread. */
+/**
+ * Receives software-decoded frames. Called on a libVLC video thread while the
+ * player holds its frame lock. Do not call back into the player from the sink;
+ * copy the pixels and hand them to another thread if rendering may block.
+ */
 fun interface VlcVideoSink {
     fun onFrame(frame: VlcVideoFrame)
 }

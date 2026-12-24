@@ -2,152 +2,339 @@ name: Publish
 
 "on":
   workflow_dispatch:
-    inputs:
-      jobs:
-        description: "Comma-separated: macos,linux,android,web,windows (empty = all)"
-        required: false
-        default: ""
 
-# Maven Central coordinates are immutable, so every publication is produced by
-# exactly one runner:
+# Publishes every artifact from a runner that can build its static libvlc
+# archive. Maven Central coordinates are immutable, so each publication is
+# produced by exactly one runner:
 #
-#   macos-15      -> metadata + jvm + macOS klibs + darwin JNI artifacts
-#   ubuntu-latest -> linuxX64/linuxArm64/mingwX64 klibs + linux JNI artifacts
-#   ubuntu-latest -> androidNative klibs + Android AAR
-#   ubuntu-latest -> js/wasmJs klibs
-#   windows-latest-> windows-x86_64 JNI artifact
+#   macos-15         -> :vlc-kmp metadata + jvm + macosArm64 klib,
+#                       vlc-kmp-jni-jvm-darwin-aarch64
+#   macos-15-intel   -> macosX64 klib, vlc-kmp-jni-jvm-darwin-x86_64
+#   ubuntu-latest    -> linuxX64 + mingwX64 klibs,
+#                       vlc-kmp-jni-jvm-linux-x86_64
+#   ubuntu-24.04-arm -> linuxArm64 klib, vlc-kmp-jni-jvm-linux-aarch64
+#   windows-latest   -> vlc-kmp-jni-jvm-windows-x86_64
+#   ubuntu-latest    -> androidNative klibs + Android AAR + android-jvm AAR
+#   ubuntu-latest    -> js + wasmJs klibs
 #
-# Required secrets: MAVEN_CENTRAL_USERNAME, MAVEN_CENTRAL_PASSWORD,
-# SIGNING_KEY, SIGNING_KEY_ID, SIGNING_PASSWORD.
+# The Kotlin Multiplatform metadata module redirects to the per-target klib
+# modules, so all of them must be published before consumers resolve the
+# artifact.
+#
+# Required repository secrets:
+#   MAVEN_CENTRAL_USERNAME   Sonatype Central Portal user-token username
+#   MAVEN_CENTRAL_PASSWORD   Sonatype Central Portal user-token password
+#   SIGNING_KEY              base64-encoded PGP secret key ring (.gpg, binary)
+#   SIGNING_KEY_ID           8-hex-digit key id (without the 0x prefix)
+#   SIGNING_PASSWORD         Passphrase of the signing key
 
 permissions:
   contents: read
 
 jobs:
   publish-macos:
-    name: Publish macOS (metadata, jvm, Apple klibs, darwin JNI)
-    if: inputs.jobs == '' || contains(inputs.jobs, 'macos')
+    name: Publish macOS (metadata + jvm + macOS ARM64 klib + darwin ARM64 JNI)
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Checkout VLC submodule
+      - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
 
-      - uses: actions/setup-java@v5
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v6
+      - name: Install static build tools
+        run: brew install autoconf automake libtool pkg-config bison flex gettext meson nasm cmake ninja
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
           ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish
+      - name: Publish metadata, jvm, macOS ARM64 klib and darwin ARM64 JNI
         run: >
           ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
           :vlc-kmp:publishKotlinMultiplatformPublicationToMavenCentralRepository
           :vlc-kmp:publishJvmPublicationToMavenCentralRepository
           :vlc-kmp:publishMacosArm64PublicationToMavenCentralRepository
-          :vlc-kmp:publishMacosX64PublicationToMavenCentralRepository
           :jni-jvm-darwin-aarch64:publishMavenPublicationToMavenCentralRepository
+          --continue
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-macos-intel:
+    name: Publish macOS x64 (macosX64 klib + darwin-x86_64 JNI)
+    runs-on: macos-15-intel
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools
+        run: brew install autoconf automake libtool pkg-config bison flex gettext meson nasm cmake ninja
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish macosX64 klib and darwin-x86_64 JNI
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
+          :vlc-kmp:publishMacosX64PublicationToMavenCentralRepository
           :jni-jvm-darwin-x86_64:publishMavenPublicationToMavenCentralRepository
           --continue
         env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
 
   publish-linux:
-    name: Publish Linux (linuxX64/linuxArm64/mingwX64 klibs, linux JNI)
-    if: inputs.jobs == '' || contains(inputs.jobs, 'linux')
+    name: Publish Linux x64 (linuxX64/mingwX64 klibs + linux-x86_64 JNI)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Checkout VLC submodule
+      - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
 
-      - uses: actions/setup-java@v5
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Install cross compilers
+      - name: Install static build tools and cross compilers
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
-            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+            build-essential autoconf automake libtool pkg-config bison flex \
+            gettext git make cmake ninja-build meson nasm curl tar patch python3 \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
 
-      - uses: gradle/actions/setup-gradle@v6
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish
+      - name: Publish Linux x64/MinGW klibs and linux-x86_64 JNI
         run: >
           ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
           :vlc-kmp:publishLinuxX64PublicationToMavenCentralRepository
-          :vlc-kmp:publishLinuxArm64PublicationToMavenCentralRepository
           :vlc-kmp:publishMingwX64PublicationToMavenCentralRepository
           :jni-jvm-linux-x86_64:publishMavenPublicationToMavenCentralRepository
           --continue
         env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
 
-  publish-android:
-    name: Publish Android (native klibs + AAR)
-    if: inputs.jobs == '' || contains(inputs.jobs, 'android')
-    runs-on: ubuntu-latest
+  publish-linux-arm64:
+    name: Publish Linux arm64 (linuxArm64 klib + linux-aarch64 JNI)
+    runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Checkout VLC submodule
+      - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
 
-      - uses: actions/setup-java@v5
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Install Android NDK and platform
+      - name: Install static build tools
         run: |
-          yes | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null
-          ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager \
-            --install "ndk;27.0.12077973" "platforms;android-36" "cmake;3.22.1" >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential autoconf automake libtool pkg-config bison flex \
+            gettext git make cmake ninja-build meson nasm curl tar patch python3
 
-      - uses: gradle/actions/setup-gradle@v6
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish
+      - name: Publish linuxArm64 klib and linux-aarch64 JNI
         run: >
           ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
+          :vlc-kmp:publishLinuxArm64PublicationToMavenCentralRepository
+          :jni-jvm-linux-aarch64:publishMavenPublicationToMavenCentralRepository
+          --continue
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-windows:
+    name: Publish Windows JNI artifact
+    runs-on: windows-latest
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel git make patch autoconf automake libtool pkgconf
+            bison flex gettext python meson nasm
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          $bytes = [Convert]::FromBase64String(($env:SIGNING_KEY -replace '\s', ''))
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\signing-key.gpg", $bytes)
+
+      - name: Publish Windows JNI artifact
+        shell: msys2 {0}
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -Psigning.keyId="$SIGNING_KEY_ID" \
+            -Psigning.secretKeyRingFile="${{ runner.temp }}\signing-key.gpg" \
+            -Psigning.password="$SIGNING_PASSWORD" \
+            :jni-jvm-windows-x86_64:publishMavenPublicationToMavenCentralRepository \
+            --continue
+        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-android:
+    name: Publish Android (native klibs + AARs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rewrite GitHub SSH URLs to HTTPS
+        shell: bash
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install static build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential autoconf automake libtool pkg-config bison flex \
+            gettext git make cmake ninja-build meson nasm curl tar patch python3
+
+      - name: Install Android NDK and platform
+        run: |
+          yes | "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" \
+            --install "ndk;27.0.12077973" "platforms;android-36" "platforms;android-37.0" "cmake;3.22.1" >/dev/null
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish androidNative klibs and Android AARs
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
           :vlc-kmp:publishAndroidNativeArm64PublicationToMavenCentralRepository
           :vlc-kmp:publishAndroidNativeArm32PublicationToMavenCentralRepository
           :vlc-kmp:publishAndroidNativeX64PublicationToMavenCentralRepository
@@ -156,89 +343,51 @@ jobs:
           :android-jvm:publishMavenPublicationToMavenCentralRepository
           --continue
         env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
 
   publish-web:
-    name: Publish js/wasmJs klibs
-    if: inputs.jobs == '' || contains(inputs.jobs, 'web')
+    name: Publish js + wasmJs klibs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Checkout VLC submodule
+      - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
 
-      - uses: actions/setup-java@v5
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v6
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
         run: |
-          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish klibs
+      - name: Publish js and wasmJs klibs
         run: >
           ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          -Psigning.keyId="$SIGNING_KEY_ID"
+          -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
+          -Psigning.password="$SIGNING_PASSWORD"
           :vlc-kmp:publishJsPublicationToMavenCentralRepository
           :vlc-kmp:publishWasmJsPublicationToMavenCentralRepository
           --continue
         env:
-          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-
-  publish-windows:
-    name: Publish Windows JNI artifact
-    if: inputs.jobs == '' || contains(inputs.jobs, 'windows')
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Checkout VLC submodule
-        shell: bash
-        run: |
-          git config --global url."https://github.com/".insteadOf git@github.com:
-          git submodule update --init --recursive
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 21
-
-      - name: Install CMake and Ninja
-        shell: pwsh
-        run: |
-          choco install cmake ninja --no-progress -y
-          echo "C:\Program Files\CMake\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-      - uses: gradle/actions/setup-gradle@v6
-
-      - name: Decode signing key
-        shell: pwsh
-        run: |
-          [IO.File]::WriteAllBytes(
-            "$env:RUNNER_TEMP\signing-key.gpg",
-            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
-          )
-
-      - name: Publish
-        shell: cmd
-        run: >
-          ./gradlew --no-daemon --stacktrace
-          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
-          -Psigning.secretKeyRingFile="${{ runner.temp }}\signing-key.gpg"
-          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
-          :jni-jvm-windows-x86_64:publishMavenPublicationToMavenCentralRepository
-          --continue
-        env:
+          SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
