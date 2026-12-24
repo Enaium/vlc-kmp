@@ -6,7 +6,7 @@
 the `vlc/` git submodule at
 `6de05adcbaf2e8b85fe86aad4169393098628119`. Artifact versions use
 `<kmp-version>-fixed.<libvlc-version>`; the current version is
-`1.0.0-fixed.3.0.24`, defined in root `build.gradle.kts`. Bump the left-hand
+`1.0.1-fixed.3.0.24`, defined in root `build.gradle.kts`. Bump the left-hand
 revision when publishing a new build.
 
 The user-facing README must stay focused on usage and public API. Build,
@@ -41,6 +41,10 @@ Notes:
   makes `VlcStatic.kt` and `VlcStaticTasks.kt` untracked and breaks clean CI.
 - `gradle/gradle-daemon-jvm.properties` in a local worktree is generated and
   pins a JDK toolchain that CI does not use; do not commit it unless asked.
+- `vlc-kmp/src/nativeMain/kotlin` is added to each native target with
+  `kotlin.srcDir` rather than a shared intermediate `nativeMain` source set.
+  This keeps `publishKotlinMultiplatformPublication` from compiling every
+  native target's cinterop when generating the root metadata module.
 
 ## Static VLC compilation
 
@@ -128,12 +132,24 @@ Override a prebuilt target with `-Pvlc.static.dir.<slug>=/path` or
   Native MinGW pkgconf splits `D:/...` values on `:` after VLC's makefiles
   prepend their own POSIX `PKG_CONFIG_PATH`.
 - VLC's `tdestroy` is forced to the bundled fallback with
-  `ac_cv_func_tdestroy=no`. The static module table provides
-  `__imp___sys_nerr`/`__imp___sys_errlist` compatibility data imports, drops
-  contrib `winpthread` objects, and prunes the DirectShow C++ plugin (its
-  `std::deque` symbols are missing from K/N's older MinGW libstdc++).
-- `test.yml`/`publish.yml` set `VLC_STATIC_DIR: D:/v` on Windows so MSYS2 `ar`
-  temp files stay under short paths.
+  `ac_cv_func_tdestroy=no`; Windows configure also disables `iconv` so neither
+  the JNI DLL nor K/N links against MSYS2's `libiconv`. The DirectShow C++
+  plugin is pruned (its `std::deque` symbols are missing from K/N's older
+  MinGW libstdc++).
+- The static module table provides strong compatibility definitions for
+  `__imp___sys_nerr`/`__imp___sys_errlist`, `strndup`, `_getc_nolock`,
+  `_putc_nolock`, `_set_errno`, `_timespec64_get`, and the winpthread `*64`
+  timed entry points. Keep them strong: COFF `__attribute__((weak))` function
+  pointers can be resolved to the wrong target.
+- Windows contrib `*pthread*` archives are excluded from the combined archive;
+  the JNI link embeds MSYS2's static `libwinpthread.a` with whole-archive, and
+  K/N uses its bundled winpthread runtime.
+- Native MSYS2 `ar` needs Windows-style paths inside `ar.mri`; the generated
+  cinterop `.def` also emits forward-slash `libraryPaths` to avoid Java
+  properties escape handling.
+- `test.yml` sets `VLC_STATIC_DIR: D:/v` on Windows so MSYS2 `ar` temp files
+  stay under short paths. The Windows test job caches the reusable contrib,
+  VLC prefix, CMake metadata and linker options keyed by the static VLC script.
 - Static VLC on Windows uses `-std=gnu11` (GCC 16 defaults to C23 where VLC's
   `ATOMIC_VAR_INIT` is invalid), `-Wl,--allow-multiple-definition` for COM GUID
   constants repeated across plugins, and `-lssp` for stack protectors.

@@ -4,7 +4,7 @@ Kotlin Multiplatform bindings for **libVLC 3.0.24**
 (`6de05adcbaf2e8b85fe86aad4169393098628119`), with one public API across
 desktop, Android and the browser.
 
-Library version: **`1.0.0-fixed.3.0.24`**
+Library version: **`1.0.1-fixed.3.0.24`**
 (`<kmp-version>-fixed.<libvlc-version>`).
 
 Native and JVM bindings use the libVLC C ABI; `js` and `wasmJs` implement the
@@ -79,7 +79,7 @@ engine.close()
 ### Android
 
 ```kotlin
-implementation("cn.enaium.vlc:vlc-kmp:1.0.0-fixed.3.0.24")
+implementation("cn.enaium.vlc:vlc-kmp:1.0.1-fixed.3.0.24")
 ```
 
 The Android JNI AAR contains one self-contained `libvlc_jni.so` for each ABI
@@ -118,7 +118,7 @@ backend:
 ## Versioning
 
 Artifacts use `<kmp-version>-fixed.<libvlc-version>`, for example
-`1.0.0-fixed.3.0.24`: `1.0.0` is this KMP module's version and `3.0.24` is the
+`1.0.1-fixed.3.0.24`: `1.0.1` is this KMP module's version and `3.0.24` is the
 pinned libVLC release.
 
 ## Limitations

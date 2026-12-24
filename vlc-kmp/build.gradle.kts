@@ -77,17 +77,19 @@ kotlin {
     }
 
     // ==================== cinterop for every native target ====================
-    // The shared native source set must exist before targets are wired.
-    sourceSets.create("nativeMain") {
-        dependsOn(sourceSets.getByName("commonMain"))
-    }
-    val nativeMainSourceSet = sourceSets.getByName("nativeMain")
+    // Each native target compiles the shared native sources directly instead of
+    // through an intermediate nativeMain source set: Kotlin's intermediate
+    // metadata compilation would otherwise demand every target's cinterop when
+    // publishing the root metadata module, making a macOS-only publish depend
+    // on Linux/Windows/Android toolchains.
+    val commonMainSourceSet = sourceSets.getByName("commonMain")
     targets.withType<KotlinNativeTarget>().configureEach {
         val targetName = name
         val staticSlug = VlcStatic.slugForKotlinTarget(targetName)
             ?: error("Unsupported native target for VLC static library: $targetName")
         compilations.getByName("main").apply {
-            defaultSourceSet.dependsOn(nativeMainSourceSet)
+            defaultSourceSet.dependsOn(commonMainSourceSet)
+            defaultSourceSet.kotlin.srcDir("src/nativeMain/kotlin")
             val staticDir = VlcStatic.resolveDir(project, staticSlug)
             val defFile = layout.buildDirectory
                 .file("generated/vlc-cinterop/$targetName/vlc.def")
