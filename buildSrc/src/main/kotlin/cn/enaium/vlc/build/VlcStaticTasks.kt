@@ -48,7 +48,12 @@ abstract class BuildVlcStaticTask @Inject constructor(
         val scriptPath = script.absolutePath.replace('\\', '/')
         val outputPath = output.absolutePath.replace('\\', '/')
         execOperations.exec {
-            commandLine(bash, scriptPath, slugValue, outputPath)
+            val command = mutableListOf(bash)
+            if (windowsBash != null) {
+                command += "-l"
+            }
+            command += listOf(scriptPath, slugValue, outputPath)
+            commandLine(command)
             environment("JOBS", Runtime.getRuntime().availableProcessors().toString())
         }
         val archive = archiveFile.get().asFile
