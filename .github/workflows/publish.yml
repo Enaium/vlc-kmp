@@ -10,9 +10,9 @@ name: Publish
 #   macos-15         -> :vlc-kmp metadata + jvm + macosArm64 klib,
 #                       vlc-kmp-jni-jvm-darwin-aarch64
 #   macos-15-intel   -> macosX64 klib, vlc-kmp-jni-jvm-darwin-x86_64
-#   ubuntu-latest    -> linuxX64 + mingwX64 klibs,
+#   ubuntu-latest    -> linuxX64 + linuxArm64 + mingwX64 klibs,
 #                       vlc-kmp-jni-jvm-linux-x86_64
-#   ubuntu-24.04-arm -> linuxArm64 klib, vlc-kmp-jni-jvm-linux-aarch64
+#   ubuntu-24.04-arm -> vlc-kmp-jni-jvm-linux-aarch64
 #   windows-latest   -> vlc-kmp-jni-jvm-windows-x86_64
 #   ubuntu-latest    -> androidNative klibs + Android AAR + android-jvm AAR
 #   ubuntu-latest    -> js + wasmJs klibs
@@ -129,7 +129,7 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
 
   publish-linux:
-    name: Publish Linux x64 (linuxX64/mingwX64 klibs + linux-x86_64 JNI)
+    name: Publish Linux (linuxX64/linuxArm64/mingwX64 klibs + linux-x86_64 JNI)
     runs-on: ubuntu-latest
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
@@ -153,6 +153,7 @@ jobs:
           sudo apt-get install -y \
             build-essential autoconf automake libtool pkg-config bison flex \
             gettext git make cmake ninja-build meson nasm curl tar patch python3 \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
 
       - name: Setup Gradle
@@ -165,13 +166,14 @@ jobs:
           echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
           ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish Linux x64/MinGW klibs and linux-x86_64 JNI
+      - name: Publish Linux/MinGW klibs and linux-x86_64 JNI
         run: >
           ./gradlew --no-daemon --stacktrace
           -Psigning.keyId="$SIGNING_KEY_ID"
           -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
           -Psigning.password="$SIGNING_PASSWORD"
           :vlc-kmp:publishLinuxX64PublicationToMavenCentralRepository
+          :vlc-kmp:publishLinuxArm64PublicationToMavenCentralRepository
           :vlc-kmp:publishMingwX64PublicationToMavenCentralRepository
           :jni-jvm-linux-x86_64:publishMavenPublicationToMavenCentralRepository
           --continue
@@ -182,7 +184,7 @@ jobs:
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
 
   publish-linux-arm64:
-    name: Publish Linux arm64 (linuxArm64 klib + linux-aarch64 JNI)
+    name: Publish Linux arm64 (linux-aarch64 JNI)
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
@@ -217,13 +219,12 @@ jobs:
           echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
           ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish linuxArm64 klib and linux-aarch64 JNI
+      - name: Publish the linux-aarch64 JNI artifact
         run: >
           ./gradlew --no-daemon --stacktrace
           -Psigning.keyId="$SIGNING_KEY_ID"
           -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
           -Psigning.password="$SIGNING_PASSWORD"
-          :vlc-kmp:publishLinuxArm64PublicationToMavenCentralRepository
           :jni-jvm-linux-aarch64:publishMavenPublicationToMavenCentralRepository
           --continue
         env:

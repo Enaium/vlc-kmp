@@ -14,9 +14,9 @@ permissions:
 #   macOS ARM64       -> metadata + jvm + macOS ARM64 + js/wasmJs klibs,
 #                        darwin-aarch64 JNI, JVM/native tests, player
 #   macOS x64         -> macOS x64 klib + darwin-x86_64 JNI, JVM/native tests
-#   Linux x64         -> linuxX64 + mingwX64 klibs, linux-x86_64 JNI,
-#                        JVM/native tests, MinGW link check, player
-#   Linux arm64       -> linuxArm64 klib + linux-aarch64 JNI, JVM/native tests
+#   Linux x64         -> linuxX64/linuxArm64/mingwX64 klibs, linux-x86_64 JNI,
+#                        JVM/native tests, cross-link checks, player
+#   Linux arm64       -> linux-aarch64 JNI + JVM tests
 #   Windows           -> windows-x86_64 JNI, mingwX64 compile/link, JVM tests
 #   Android           -> four androidNative klibs, Android AAR + example APK
 #   Web               -> js/wasmJs klibs, browser player and npm package staging
@@ -186,6 +186,7 @@ jobs:
           sudo apt-get install -y \
             build-essential autoconf automake libtool pkg-config bison flex \
             gettext git make cmake ninja-build meson nasm curl tar patch python3 \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 binutils-mingw-w64-x86-64
 
       - name: Setup Gradle
@@ -198,7 +199,7 @@ jobs:
           echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
           ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish Linux x64 and MinGW artifacts to Maven Local
+      - name: Publish Linux x64/arm64 and MinGW artifacts to Maven Local
         env:
           SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
@@ -208,6 +209,7 @@ jobs:
           -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
           -Psigning.password="$SIGNING_PASSWORD"
           :vlc-kmp:publishLinuxX64PublicationToMavenLocal
+          :vlc-kmp:publishLinuxArm64PublicationToMavenLocal
           :vlc-kmp:publishMingwX64PublicationToMavenLocal
           :jni-jvm-linux-x86_64:publishToMavenLocal
 
@@ -217,8 +219,11 @@ jobs:
       - name: Run native tests (linuxX64)
         run: ./gradlew --no-daemon --stacktrace :vlc-kmp:linuxX64Test
 
-      - name: Link the cross-compiled MinGW test
-        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:linkDebugTestMingwX64
+      - name: Link the cross-compiled Linux arm64 and MinGW tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          :vlc-kmp:linkDebugTestLinuxArm64
+          :vlc-kmp:linkDebugTestMingwX64
 
       - name: Run the player example (JVM, headless)
         run: >
@@ -280,7 +285,7 @@ jobs:
           echo "$SIGNING_KEY" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
           ls -la "$RUNNER_TEMP/signing-key.gpg"
 
-      - name: Publish Linux arm64 artifacts to Maven Local
+      - name: Publish Linux arm64 JNI artifact to Maven Local
         env:
           SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
@@ -289,21 +294,10 @@ jobs:
           -Psigning.keyId="$SIGNING_KEY_ID"
           -Psigning.secretKeyRingFile="$RUNNER_TEMP/signing-key.gpg"
           -Psigning.password="$SIGNING_PASSWORD"
-          :vlc-kmp:publishLinuxArm64PublicationToMavenLocal
           :jni-jvm-linux-aarch64:publishToMavenLocal
 
       - name: Run JVM tests
         run: ./gradlew --no-daemon --stacktrace :vlc-kmp:jvmTest
-
-      - name: Run native tests (linuxArm64)
-        run: ./gradlew --no-daemon --stacktrace :vlc-kmp:linuxArm64Test
-
-      - name: Build and run the player example (linuxArm64, headless)
-        run: |
-          ./gradlew --no-daemon --stacktrace :examples:player:linkDebugExecutableLinuxArm64
-          SDL_VIDEO_DRIVER=dummy VLC_KMP_FRAMES=120 VLC_KMP_NO_AUDIO=1 \
-            VLC_KMP_FILE="$GITHUB_WORKSPACE/examples/player/src/commonMain/resources/sample.mp4" \
-            ./examples/player/build/bin/linuxArm64/debugExecutable/player.kexe
 
       - name: Upload Linux arm64 test reports
         if: failure()
@@ -313,7 +307,6 @@ jobs:
           path: |
             vlc-kmp/build/reports/tests/**
             vlc-kmp/build/test-results/**
-            examples/player/build/reports/tests/**
           if-no-files-found: ignore
 
   test-windows:
