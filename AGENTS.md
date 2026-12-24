@@ -48,8 +48,9 @@ No runtime VLC libraries or runtime archive are shipped. The script builds
 everything from the pinned submodule and merges it into one archive per target:
 
 - `vlc` from `vlc/`;
-- static contrib deps: FFmpeg, FriBidi, libxml2, libplacebo and SoXR (SoXR is
-  skipped on Windows; see below);
+- static contrib deps: FFmpeg (explicitly enabled in `PKGS`/`--enable-ffmpeg`),
+  FriBidi, libplacebo, libxml2 and SoXR; Windows skips SoXR and libxml2 (see
+  below);
 - VLC static libraries and static plugins (`--disable-shared --enable-static
   --disable-vlc`), with a generated static module table (`vlc_static_modules`);
 - optional utility filter/visualization modules are pruned like VLC's official
@@ -119,8 +120,20 @@ Override a prebuilt target with `-Pvlc.static.dir.<slug>=/path` or
   `MSYSTEM=MINGW64`; install the MinGW variants.
 - SoXR's tarball contains a symlink that MSYS2 tar cannot extract without
   Windows developer mode; Windows contrib builds skip SoXR (it is optional).
+- Windows also skips libxml2 (`--disable-libxml2`), because libxml2 pulls a
+  `stat64` reference absent from Kotlin/Native's older MinGW sysroot.
 - VLC configure needs a native C99 build compiler on MSYS2; set `BUILDCC=$CC`
   (gcc) on Windows.
+- Windows uses the MSYS2 `/usr/bin/pkg-config` with POSIX contrib paths.
+  Native MinGW pkgconf splits `D:/...` values on `:` after VLC's makefiles
+  prepend their own POSIX `PKG_CONFIG_PATH`.
+- VLC's `tdestroy` is forced to the bundled fallback with
+  `ac_cv_func_tdestroy=no`. The static module table provides
+  `__imp___sys_nerr`/`__imp___sys_errlist` compatibility data imports, drops
+  contrib `winpthread` objects, and prunes the DirectShow C++ plugin (its
+  `std::deque` symbols are missing from K/N's older MinGW libstdc++).
+- `test.yml`/`publish.yml` set `VLC_STATIC_DIR: D:/v` on Windows so MSYS2 `ar`
+  temp files stay under short paths.
 - Static VLC on Windows uses `-std=gnu11` (GCC 16 defaults to C23 where VLC's
   `ATOMIC_VAR_INIT` is invalid), `-Wl,--allow-multiple-definition` for COM GUID
   constants repeated across plugins, and `-lssp` for stack protectors.
