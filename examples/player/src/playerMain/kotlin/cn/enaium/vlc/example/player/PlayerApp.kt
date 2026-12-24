@@ -462,6 +462,7 @@ class PlayerApp(
         texture?.let { backend.unregisterTexture(it) }
         texture = null
         textureId = null
+        runCatching { player.stop() }
         runCatching { player.close() }
         runCatching { media?.close() }
         if (ownsEngine) runCatching { engine.close() }

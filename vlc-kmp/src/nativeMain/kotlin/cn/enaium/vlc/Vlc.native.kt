@@ -816,6 +816,7 @@ private class NativeVlcMediaPlayer(private val engine: NativeVlcEngine) : VlcMed
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
+            runCatching { libvlc_media_player_stop(handle) }
             clearVideoSinkInternal()
             mediaRef = null
             detachPlayerEvents(playerManager(handle), eventId)

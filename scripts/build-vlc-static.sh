@@ -745,12 +745,19 @@ if [ "$TARGET_OS" = "darwin" ]; then
         -filelist "$LIST_FILE" -o "$ARCHIVE"
 else
     MRI="$OUT_DIR/ar.mri"
+    AR_PATH() {
+        if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
+            cygpath -m "$1"
+        else
+            printf '%s' "$1"
+        fi
+    }
     {
-        echo "create $ARCHIVE"
+        echo "create $(AR_PATH "$ARCHIVE")"
         while IFS= read -r lib; do
             case "$lib" in
-                *.o) echo "addmod $lib" ;;
-                *) echo "addlib $lib" ;;
+                *.o) echo "addmod $(AR_PATH "$lib")" ;;
+                *) echo "addlib $(AR_PATH "$lib")" ;;
             esac
         done < "$LIST_FILE"
         echo "save"
