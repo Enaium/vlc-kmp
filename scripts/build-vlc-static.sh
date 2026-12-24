@@ -237,28 +237,35 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
         export PKG_CONFIG_LIBDIR=/nonexistent
         export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
         [ "$TARGET_OS" = "android" ] && export ANDROID_NDK ANDROID_ABI ANDROID_API
-        "$SRC_DIR/contrib/bootstrap" \
-            --host="$HOST_TRIPLET" \
-            --build="$BUILD_TRIPLET" \
-            --prefix="$CONTRIB_PREFIX" \
-            --disable-all \
-            --enable-fribidi \
-            --enable-libxml2 \
-            --enable-libplacebo \
-            --enable-soxr \
-            --disable-gpl \
-            --disable-sout
+        CONTRIB_PKGS="fribidi libplacebo libxml2"
+        CONTRIB_ARGS=(
+            --host="$HOST_TRIPLET"
+            --build="$BUILD_TRIPLET"
+            --prefix="$CONTRIB_PREFIX"
+            --disable-all
+            --enable-fribidi
+            --enable-libxml2
+            --enable-libplacebo
+        )
+        if [ "$TARGET_OS" != "windows" ]; then
+            # soxr's tarball contains a symlink that MSYS2 tar cannot extract
+            # without Windows developer mode; it is optional for VLC playback.
+            CONTRIB_PKGS="$CONTRIB_PKGS soxr"
+            CONTRIB_ARGS+=(--enable-soxr)
+        fi
+        CONTRIB_ARGS+=(--disable-gpl --disable-sout)
+        "$SRC_DIR/contrib/bootstrap" "${CONTRIB_ARGS[@]}"
         # Avoid picking up host liblzma headers/libs in libxml2's CMake checks
         # on runners that happen to have liblzma-dev installed.
-        if [ "$TARGET_OS" = "linux" ] && [ -f "$CONTRIB_BUILD/toolchain.cmake" ]; then
+        if [ -f "$CONTRIB_BUILD/toolchain.cmake" ]; then
             printf '\nset(CMAKE_DISABLE_FIND_PACKAGE_LibLZMA ON CACHE BOOL "" FORCE)\n' \
                 >> "$CONTRIB_BUILD/toolchain.cmake"
         fi
         # Keep the include-time PKGS scan from pulling x86_64 AMF headers.
         # libplacebo's rule invokes bare `make`; build it without a jobserver
         # first so GNU make 4.3+ does not close inherited jobserver pipes.
-        make -j1 "PKGS=fribidi libplacebo libxml2 soxr" .libplacebo
-        make -j"$JOBS" "PKGS=fribidi libplacebo libxml2 soxr"
+        make -j1 "PKGS=$CONTRIB_PKGS" .libplacebo
+        make -j"$JOBS" "PKGS=$CONTRIB_PKGS"
     ) > "$OUT_DIR/contrib-build.log" 2>&1 || {
         echo "contrib build failed; see $OUT_DIR/contrib-build.log" >&2
         tail -60 "$OUT_DIR/contrib-build.log" >&2
