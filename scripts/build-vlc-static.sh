@@ -59,10 +59,14 @@ case "$TARGET" in
 esac
 
 HOST_MACHINE="$(uname -m | sed 's/arm64/aarch64/')"
+BUILD_ON_WINDOWS=0
 case "$(uname -s)" in
     Darwin) BUILD_TRIPLET="${HOST_MACHINE}-apple-darwin" ;;
     Linux)  BUILD_TRIPLET="${HOST_MACHINE}-linux-gnu" ;;
-    MINGW*|MSYS*|CYGWIN*) BUILD_TRIPLET="${HOST_MACHINE}-w64-mingw32" ;;
+    MINGW*|MSYS*|CYGWIN*)
+        BUILD_ON_WINDOWS=1
+        BUILD_TRIPLET="${HOST_MACHINE}-w64-mingw32"
+        ;;
     *) BUILD_TRIPLET="$HOST_TRIPLET" ;;
 esac
 CROSS_COMPILE=0
@@ -234,7 +238,7 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
     (
         cd "$CONTRIB_BUILD"
         export PATH
-        if [ "$TARGET_OS" = "windows" ]; then
+        if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
             export PKG_CONFIG_LIBDIR=
             export PKG_CONFIG_PATH="$(cygpath -m "$CONTRIB_PREFIX/lib/pkgconfig")"
         else
@@ -242,12 +246,13 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
             export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
         fi
         [ "$TARGET_OS" = "android" ] && export ANDROID_NDK ANDROID_ABI ANDROID_API
-        CONTRIB_PKGS="fribidi libplacebo libxml2"
+        CONTRIB_PKGS="ffmpeg fribidi libplacebo libxml2"
         CONTRIB_ARGS=(
             --host="$HOST_TRIPLET"
             --build="$BUILD_TRIPLET"
             --prefix="$CONTRIB_PREFIX"
             --disable-all
+            --enable-ffmpeg
             --enable-fribidi
             --enable-libxml2
             --enable-libplacebo
@@ -323,7 +328,7 @@ else
         cd "$VLC_BUILD"
         export CC CXX OBJC CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS LDFLAGS AR RANLIB NM STRIP LD
         export PATH
-        if [ "$TARGET_OS" = "windows" ]; then
+        if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
             export PKG_CONFIG_LIBDIR=
             export PKG_CONFIG_PATH="$(cygpath -m "$CONTRIB_PREFIX/lib/pkgconfig")"
         else
@@ -335,7 +340,7 @@ else
             export ac_cv_header_sys_shm_h=no
             export ac_cv_header_sys_ipc_h=no
         fi
-        if [ "$TARGET_OS" = "windows" ]; then
+        if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
             export BUILDCC="${BUILDCC:-$CC}"
         fi
         "$SRC_DIR/configure" \
