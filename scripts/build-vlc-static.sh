@@ -261,6 +261,11 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
             printf '\nset(CMAKE_DISABLE_FIND_PACKAGE_LibLZMA ON CACHE BOOL "" FORCE)\n' \
                 >> "$CONTRIB_BUILD/toolchain.cmake"
         fi
+        # FFmpeg's configure enables liblzma when headers exist on the build
+        # host; disable it so the static archive never depends on host lzma.
+        if [ -f "$CONTRIB_BUILD/Makefile" ]; then
+            printf '\nFFMPEGCONF += --disable-lzma\n' >> "$CONTRIB_BUILD/Makefile"
+        fi
         # Keep the include-time PKGS scan from pulling x86_64 AMF headers.
         # libplacebo's rule invokes bare `make`; build it without a jobserver
         # first so GNU make 4.3+ does not close inherited jobserver pipes.
@@ -319,6 +324,9 @@ else
             export ANDROID_NDK ANDROID_ABI ANDROID_API
             export ac_cv_header_sys_shm_h=no
             export ac_cv_header_sys_ipc_h=no
+        fi
+        if [ "$TARGET_OS" = "windows" ]; then
+            export BUILDCC="${BUILDCC:-$CC}"
         fi
         "$SRC_DIR/configure" \
             --host="$HOST_TRIPLET" --build="$BUILD_TRIPLET" \
