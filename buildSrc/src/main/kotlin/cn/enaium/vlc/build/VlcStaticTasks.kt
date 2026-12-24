@@ -51,11 +51,10 @@ abstract class BuildVlcStaticTask @Inject constructor(
         val scriptPath = script.absolutePath.replace('\\', '/')
         val outputPath = output.absolutePath.replace('\\', '/')
         execOperations.exec {
+            commandLine(bash, scriptPath, slugValue, outputPath)
             if (windowsBash != null) {
-                commandLine(bash, "-l", scriptPath, slugValue, outputPath)
                 environment("MSYSTEM", "MINGW64")
-            } else {
-                commandLine(bash, scriptPath, slugValue, outputPath)
+                environment("PATH", "/mingw64/bin:/usr/bin:/bin")
             }
             environment("JOBS", Runtime.getRuntime().availableProcessors().toString())
         }
