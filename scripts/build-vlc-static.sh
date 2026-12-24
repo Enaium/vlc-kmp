@@ -19,6 +19,9 @@ set -euo pipefail
 if [ "${OS:-}" = "Windows_NT" ]; then
     export MSYSTEM="${MSYSTEM:-MINGW64}"
     export PATH="/mingw64/bin:/usr/bin:/bin:$PATH"
+    # Use MSYS pkgconf so POSIX contrib paths emitted by VLC's makefiles work
+    # with MinGW compilers on Windows.
+    export PKG_CONFIG=/usr/bin/pkg-config
 fi
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
@@ -238,13 +241,8 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
     (
         cd "$CONTRIB_BUILD"
         export PATH
-        if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
-            export PKG_CONFIG_LIBDIR=
-            export PKG_CONFIG_PATH="$(cygpath -m "$CONTRIB_PREFIX/lib/pkgconfig")"
-        else
-            export PKG_CONFIG_LIBDIR=/nonexistent
-            export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
-        fi
+        export PKG_CONFIG_LIBDIR=/nonexistent
+        export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
         [ "$TARGET_OS" = "android" ] && export ANDROID_NDK ANDROID_ABI ANDROID_API
         CONTRIB_PKGS="ffmpeg fribidi libplacebo libxml2"
         CONTRIB_ARGS=(
@@ -328,13 +326,8 @@ else
         cd "$VLC_BUILD"
         export CC CXX OBJC CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS LDFLAGS AR RANLIB NM STRIP LD
         export PATH
-        if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
-            export PKG_CONFIG_LIBDIR=
-            export PKG_CONFIG_PATH="$(cygpath -m "$CONTRIB_PREFIX/lib/pkgconfig")"
-        else
-            export PKG_CONFIG_LIBDIR=/nonexistent
-            export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
-        fi
+        export PKG_CONFIG_LIBDIR=/nonexistent
+        export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
         if [ "$TARGET_OS" = "android" ]; then
             export ANDROID_NDK ANDROID_ABI ANDROID_API
             export ac_cv_header_sys_shm_h=no
