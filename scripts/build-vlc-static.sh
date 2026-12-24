@@ -667,8 +667,11 @@ if [ "$TARGET_OS" = "darwin" ]; then
     LINK_TOKENS+=(-lz -lbz2 -liconv -lm -lpthread -lc++)
     CMAKE_TOKENS+=(-lz -lbz2 -liconv -lm -lpthread -lc++)
 elif [ "$TARGET_OS" = "linux" ]; then
-    LINK_TOKENS=(-u vlc_static_modules -lpthread -lm -ldl -lrt -lresolv -lutil -lstdc++)
-    CMAKE_TOKENS=("-Wl,-u,vlc_static_modules" -lpthread -lm -ldl -lrt -lresolv -lutil -lstdc++)
+    # The JNI shared library embeds the static archive; bind its symbols
+    # locally so non-PIC assembly references (for example FFmpeg's aarch64
+    # NEON transforms) resolve inside the DSO instead of requiring preemption.
+    LINK_TOKENS=(-u vlc_static_modules -Wl,-Bsymbolic -Wl,--exclude-libs,ALL -lpthread -lm -ldl -lrt -lresolv -lutil -lstdc++)
+    CMAKE_TOKENS=("-Wl,-u,vlc_static_modules" "-Wl,-Bsymbolic" "-Wl,--exclude-libs,ALL" -lpthread -lm -ldl -lrt -lresolv -lutil -lstdc++)
 elif [ "$TARGET_OS" = "android" ]; then
     LINK_TOKENS=(-u vlc_static_modules -Bsymbolic -ldl -lm -llog -landroid -lOpenSLES -lGLESv2 -lEGL -latomic -lc++_static -lc++abi)
     CMAKE_TOKENS=("-Wl,-u,vlc_static_modules" "-Wl,-Bsymbolic" -ldl -lm -llog -landroid -lOpenSLES -lGLESv2 -lEGL -latomic -lc++_static -lc++abi)
