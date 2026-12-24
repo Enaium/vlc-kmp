@@ -187,6 +187,11 @@ fi
 
 mkdir -p "$OUT_DIR" "$CONTRIB_BUILD" "$CONTRIB_PREFIX" "$VLC_BUILD" "$VLC_PREFIX" "$OUT_DIR/cmake"
 
+if [ "$TARGET_OS" = "windows" ] && ! command -v pkg-config >/dev/null 2>&1 \
+    && command -v pkgconf >/dev/null 2>&1; then
+    export PKG_CONFIG=pkgconf
+fi
+
 # ---------------------------------------------------------------------------
 # Bootstrap VLC source (generates configure/Makefiles)
 # ---------------------------------------------------------------------------
