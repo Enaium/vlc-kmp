@@ -571,6 +571,54 @@ static int vlc_compat_sys_nerr = 0;
 static const char *const vlc_compat_sys_errlist[] = { NULL };
 int *__imp___sys_nerr = &vlc_compat_sys_nerr;
 const char *const *__imp___sys_errlist = vlc_compat_sys_errlist;
+
+/*
+ * Newer MSYS2 MinGW headers declare _getc_nolock/_putc_nolock/_set_errno as
+ * MSVCRT dllimports while Kotlin/Native's older sysroot only exports plain
+ * functions from libmingwex; the linker rejects the import references even
+ * though the implementations exist. Same for strndup, which MSYS2 detects
+ * during configure but the K/N sysroot lacks. Provide weak local wrappers and
+ * the expected import pointers so both JNI and Kotlin/Native link cleanly.
+ */
+extern void *malloc(size_t);
+extern void *memcpy(void *, const void *, size_t);
+extern int fgetc(void *);
+extern int fputc(int, void *);
+extern int *_errno(void);
+
+__attribute__((weak)) char *strndup(const char *src, size_t limit) {
+    size_t length = 0;
+    while (length < limit && src[length] != '\0') {
+        length++;
+    }
+    char *copy = (char *)malloc(length + 1);
+    if (copy == NULL) {
+        return NULL;
+    }
+    memcpy(copy, src, length);
+    copy[length] = '\0';
+    return copy;
+}
+
+__attribute__((weak)) int _getc_nolock(void *stream) {
+    return fgetc(stream);
+}
+
+__attribute__((weak)) int _putc_nolock(int c, void *stream) {
+    return fputc(c, stream);
+}
+
+__attribute__((weak)) int _set_errno(int value) {
+    int *current = _errno();
+    if (current != NULL) {
+        *current = value;
+    }
+    return 0;
+}
+
+__attribute__((weak)) int (*__imp__getc_nolock)(void *) = _getc_nolock;
+__attribute__((weak)) int (*__imp__putc_nolock)(int, void *) = _putc_nolock;
+__attribute__((weak)) int (*__imp__set_errno)(int) = _set_errno;
 EOF
     fi
     if [ "$TARGET_OS" = "linux" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
