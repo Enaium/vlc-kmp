@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
@@ -40,6 +41,14 @@ static void jniTrace(const char *message) {
     std::fclose(file);
 }
 #define JNI_TRACE(message) jniTrace(message)
+static void jniVlcLog(void *, int level, const libvlc_log_t *, const char *format, va_list args) {
+    FILE *file = std::fopen("vlc-jni-trace.log", "a");
+    if (!file) return;
+    std::fprintf(file, "vlc[%d] ", level);
+    std::vfprintf(file, format, args);
+    std::fputc('\n', file);
+    std::fclose(file);
+}
 #else
 #define JNI_TRACE(message) ((void)0)
 #endif
@@ -53,6 +62,7 @@ static void jniTrace(const char *message) {
     X(libvlc_release) \
     X(libvlc_retain) \
     X(libvlc_get_version) \
+    X(libvlc_log_set) \
     X(libvlc_errmsg) \
     X(libvlc_free) \
     X(libvlc_clearerr) \
@@ -722,6 +732,9 @@ JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreateInstance(
         static_cast<int>(argv.size()),
         argv.empty() ? nullptr : argv.data());
     JNI_TRACE("nativeCreateInstance after libvlc_new");
+#ifdef _WIN32
+    if (instance) g_api.p_libvlc_log_set(instance, jniVlcLog, nullptr);
+#endif
     return toHandle(instance);
 }
 
