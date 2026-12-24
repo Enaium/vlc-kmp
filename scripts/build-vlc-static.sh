@@ -244,7 +244,7 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
         export PKG_CONFIG_LIBDIR=/nonexistent
         export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
         [ "$TARGET_OS" = "android" ] && export ANDROID_NDK ANDROID_ABI ANDROID_API
-        CONTRIB_PKGS="ffmpeg fribidi libplacebo libxml2"
+        CONTRIB_PKGS="ffmpeg fribidi libplacebo"
         CONTRIB_ARGS=(
             --host="$HOST_TRIPLET"
             --build="$BUILD_TRIPLET"
@@ -252,14 +252,15 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
             --disable-all
             --enable-ffmpeg
             --enable-fribidi
-            --enable-libxml2
             --enable-libplacebo
         )
         if [ "$TARGET_OS" != "windows" ]; then
             # soxr's tarball contains a symlink that MSYS2 tar cannot extract
             # without Windows developer mode; it is optional for VLC playback.
-            CONTRIB_PKGS="$CONTRIB_PKGS soxr"
-            CONTRIB_ARGS+=(--enable-soxr)
+            # libxml2 is skipped on Windows because its stat64 dependency is
+            # absent from Kotlin/Native's older MinGW sysroot.
+            CONTRIB_PKGS="$CONTRIB_PKGS libxml2 soxr"
+            CONTRIB_ARGS+=(--enable-libxml2 --enable-soxr)
         fi
         CONTRIB_ARGS+=(--disable-gpl --disable-sout)
         "$SRC_DIR/contrib/bootstrap" "${CONTRIB_ARGS[@]}"
@@ -313,7 +314,10 @@ case "$TARGET_OS" in
         )
         ;;
     windows)
-        COMMON_CONFIGURE+=(--disable-d3d9 --disable-d3d11 --disable-dxva2 --disable-direct3d)
+        COMMON_CONFIGURE+=(
+            --disable-d3d9 --disable-d3d11 --disable-dxva2 --disable-direct3d
+            --disable-libxml2
+        )
         ;;
 esac
 
@@ -332,6 +336,11 @@ else
             export ANDROID_NDK ANDROID_ABI ANDROID_API
             export ac_cv_header_sys_shm_h=no
             export ac_cv_header_sys_ipc_h=no
+        fi
+        if [ "$TARGET_OS" = "windows" ]; then
+            # Build VLC's own tdestroy fallback; K/N's older MinGW runtime
+            # does not export tdestroy from msvcrt/libmingwex.
+            export ac_cv_func_tdestroy=no
         fi
         if [ "$TARGET_OS" = "windows" ] && [ "$BUILD_ON_WINDOWS" = 1 ]; then
             export BUILDCC="${BUILDCC:-$CC}"
@@ -379,6 +388,11 @@ if [ "$TARGET_OS" = "windows" ] || [ "$TARGET_OS" = "linux" ]; then
     # VLC's C++ adaptive streaming plugin references libstdc++ symbols newer
     # than the GCC runtime shipped in Kotlin/Native's native sysroots.
     REMOVED_MODULES="$REMOVED_MODULES adaptive"
+fi
+if [ "$TARGET_OS" = "windows" ]; then
+    # DirectShow capture uses C++ std::deque symbols missing from K/N's older
+    # MinGW libstdc++; capture hardware is not a portable playback requirement.
+    REMOVED_MODULES="$REMOVED_MODULES dshow"
 fi
 REMOVED_MODULES="$(printf '%s' "$REMOVED_MODULES" | tr '\n' ' ')"
 
@@ -542,6 +556,19 @@ __attribute__((weak)) int getentropy(void *buffer, size_t length) {
 }
 EOF
     fi
+    if [ "$TARGET_OS" = "windows" ]; then
+        cat <<'EOF'
+/*
+ * MinGW headers compile VLC's Windows error table and older modules against
+ * MSVCRT data imports. Kotlin/Native's bundled MinGW import libraries lack
+ * these symbols; provide local tables so the archive links standalone.
+ */
+static int vlc_compat_sys_nerr = 0;
+static const char *const vlc_compat_sys_errlist[] = { NULL };
+int *__imp___sys_nerr = &vlc_compat_sys_nerr;
+const char *const *__imp___sys_errlist = vlc_compat_sys_errlist;
+EOF
+    fi
     if [ "$TARGET_OS" = "linux" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
         cat <<'EOF'
 #include <stdint.h>
@@ -702,7 +729,14 @@ printf '%s\n' \
     "$VLC_PREFIX/lib/libvlccore.a" \
     "$VLC_PREFIX/lib/libvlc.a" \
     "$VLC_PREFIX/lib/vlc/libcompat.a" >> "$LIST_FILE"
-find "$CONTRIB_PREFIX/lib" -maxdepth 1 -name '*.a' -type f | sort >> "$LIST_FILE"
+find "$CONTRIB_PREFIX/lib" -maxdepth 1 -name '*.a' -type f | sort | while IFS= read -r lib; do
+    if [ "$TARGET_OS" = "windows" ]; then
+        case "$lib" in
+            *winpthread*) continue ;;
+        esac
+    fi
+    printf '%s\n' "$lib"
+done >> "$LIST_FILE"
 printf '%s\n' "$MODULE_OBJ" >> "$LIST_FILE"
 
 rm -f "$ARCHIVE"
