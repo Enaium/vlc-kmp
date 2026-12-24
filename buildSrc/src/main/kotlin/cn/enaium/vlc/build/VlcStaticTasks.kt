@@ -39,17 +39,34 @@ abstract class BuildVlcStaticTask @Inject constructor(
         val output = outputDir.get()
         val script = scriptFile.get().asFile
         val slugValue = slug.get()
-        val bash = if (System.getProperty("os.name").lowercase().contains("win")) {
+        val windowsBash = if (System.getProperty("os.name").lowercase().contains("win")) {
             listOfNotNull(
                 System.getenv("MSYS2_ROOT")?.let { File(it, "usr/bin/bash.exe") },
                 File("C:/msys64/usr/bin/bash.exe"),
-            ).firstOrNull { it.isFile }?.absolutePath ?: "bash"
+            ).firstOrNull { it.isFile }
         } else {
-            "bash"
+            null
         }
+        val bash = windowsBash?.absolutePath ?: "bash"
         execOperations.exec {
-            commandLine(bash, script.absolutePath, slugValue, output.absolutePath)
+            commandLine(
+                bash,
+                script.absolutePath.replace('\\', '/'),
+                slugValue,
+                output.absolutePath.replace('\\', '/'),
+            )
             environment("JOBS", Runtime.getRuntime().availableProcessors().toString())
+            windowsBash?.let { executable ->
+                val root = executable.parentFile.parentFile.parentFile
+                environment("MSYSTEM", "MINGW64")
+                environment(
+                    "PATH",
+                    listOf(
+                        File(root, "mingw64/bin").absolutePath,
+                        File(root, "usr/bin").absolutePath,
+                    ).joinToString(";") + ";" + System.getenv("PATH").orEmpty(),
+                )
+            }
         }
         val archive = archiveFile.get().asFile
         if (!archive.isFile) {

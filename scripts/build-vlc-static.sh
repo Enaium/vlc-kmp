@@ -155,8 +155,10 @@ elif [ "$TARGET_OS" = "android" ]; then
     COMMON_LDFLAGS=""
 elif [ "$TARGET_OS" = "linux" ] && [ "$TARGET_ARCH" = "aarch64" ]; then
     # GCC 9+ outline atomics helpers are absent from Kotlin/Native's GCC 8
-    # Linux sysroot.
-    COMMON_CFLAGS="-O2 -mno-outline-atomics"
+    # Linux sysroot. PIC is required when the archive is linked into libvlc_jni.so.
+    COMMON_CFLAGS="-O2 -fPIC -mno-outline-atomics"
+elif [ "$TARGET_OS" = "linux" ]; then
+    COMMON_CFLAGS="-O2 -fPIC"
 elif [ "$TARGET_OS" = "windows" ]; then
     COMMON_LDFLAGS="-static-libgcc -static-libstdc++"
 fi
