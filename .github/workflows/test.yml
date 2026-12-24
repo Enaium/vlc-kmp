@@ -470,8 +470,34 @@ jobs:
               print(result.stderr)
           except Exception as error:
               print("objdump failed:", error)
+          if dlls:
+              print("DLL imports:")
+              imports = subprocess.run(
+                  ["objdump", "-p", dlls[0]],
+                  capture_output=True, text=True, timeout=30,
+              ).stdout
+              for line in imports.splitlines():
+                  if re.search(r"DLL Name|fputc|fopen|fdopen|nolock|lock_file|fprintf|fwrite|fputs|_errno", line, re.I):
+                      print(line)
+              for symbol in ("putc_unlocked", "flockfile", "_putc_nolock", "fputc"):
+                  disassembly = subprocess.run(
+                      ["objdump", "-d", "--disassemble=" + symbol, dlls[0]],
+                      capture_output=True, text=True, timeout=30,
+                  )
+                  print(disassembly.stdout[:4000])
           PY
-          find "$GITHUB_WORKSPACE/vlc-kmp/build/test-results" -type f -maxdepth 4 -print -exec cat {} \; 2>/dev/null | tail -200 || true
+
+      - name: Upload Windows crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-jvm-crash
+          path: |
+            build/hs_err_pid*.log
+            jni/jvm/windows-x86_64/build/cmake-jni/windows-x86_64/vlc_jni.map
+            jni/jvm/windows-x86_64/build/jni-native/windows-x86_64/vlc_jni.dll
+            vlc-kmp/build/vlc-jvm-test.log
+          if-no-files-found: ignore
 
   test-android:
     name: Test Android
