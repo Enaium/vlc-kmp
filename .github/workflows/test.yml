@@ -413,6 +413,7 @@ jobs:
         run: |
           find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'hs_err_pid*.log' -print -exec cat {} \; || true
           find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'vlc-jvm-test.log' -print -exec tail -200 {} \; || true
+          find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'vlc-jni-trace.log' -print -exec tail -200 {} \; || true
           python - <<'PY'
           import glob, os, re, struct, subprocess
           base = os.environ.get("GITHUB_WORKSPACE", ".")
@@ -497,6 +498,7 @@ jobs:
             jni/jvm/windows-x86_64/build/cmake-jni/windows-x86_64/vlc_jni.map
             jni/jvm/windows-x86_64/build/jni-native/windows-x86_64/vlc_jni.dll
             vlc-kmp/build/vlc-jvm-test.log
+            vlc-kmp/vlc-jni-trace.log
           if-no-files-found: ignore
 
   test-android:
