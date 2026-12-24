@@ -32,7 +32,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
@@ -110,7 +112,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
@@ -167,7 +171,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
@@ -255,7 +261,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
@@ -315,7 +323,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
@@ -374,7 +384,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
@@ -423,7 +435,9 @@ jobs:
     steps:
       - name: Rewrite GitHub SSH URLs to HTTPS
         shell: bash
-        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global core.autocrlf false
 
       - name: Check out repository
         uses: actions/checkout@v6
