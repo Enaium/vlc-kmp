@@ -339,6 +339,18 @@ jobs:
             mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
             mingw-w64-x86_64-pkgconf
 
+      - name: Check MSYS2 toolchain
+        shell: msys2 {0}
+        run: |
+          echo "MSYSTEM=$MSYSTEM"
+          echo "PATH=$PATH"
+          command -v pkg-config || true
+          command -v pkgconf || true
+          pkg-config --version || true
+          pkgconf --version || true
+          ls -l /usr/bin/pkg* /mingw64/bin/pkg* || true
+          ls -l /mingw64/bin/pkgconf* /usr/bin/pkgconf* || true
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
