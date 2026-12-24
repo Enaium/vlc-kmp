@@ -14,6 +14,12 @@
 
 set -euo pipefail
 
+# Gradle Exec starts MSYS2 bash directly from Java on Windows; make the
+# standard MSYS2 tool directories available before running any commands.
+if [ "${OS:-}" = "Windows_NT" ]; then
+    export PATH="/mingw64/bin:/usr/bin:/bin:$PATH"
+fi
+
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
     echo "usage: $0 <macos-arm64|macos-x86_64|linux-x86_64|linux-aarch64|windows-x86_64|android-arm64|android-armv7|android-x86_64|android-x86> [output-directory]" >&2
     exit 2
