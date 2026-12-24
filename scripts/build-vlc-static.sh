@@ -234,8 +234,13 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
     (
         cd "$CONTRIB_BUILD"
         export PATH
-        export PKG_CONFIG_LIBDIR=/nonexistent
-        export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
+        if [ "$TARGET_OS" = "windows" ]; then
+            export PKG_CONFIG_LIBDIR=
+            export PKG_CONFIG_PATH="$(cygpath -m "$CONTRIB_PREFIX/lib/pkgconfig")"
+        else
+            export PKG_CONFIG_LIBDIR=/nonexistent
+            export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
+        fi
         [ "$TARGET_OS" = "android" ] && export ANDROID_NDK ANDROID_ABI ANDROID_API
         CONTRIB_PKGS="fribidi libplacebo libxml2"
         CONTRIB_ARGS=(
@@ -318,8 +323,13 @@ else
         cd "$VLC_BUILD"
         export CC CXX OBJC CPPFLAGS CFLAGS CXXFLAGS OBJCFLAGS LDFLAGS AR RANLIB NM STRIP LD
         export PATH
-        export PKG_CONFIG_LIBDIR=/nonexistent
-        export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
+        if [ "$TARGET_OS" = "windows" ]; then
+            export PKG_CONFIG_LIBDIR=
+            export PKG_CONFIG_PATH="$(cygpath -m "$CONTRIB_PREFIX/lib/pkgconfig")"
+        else
+            export PKG_CONFIG_LIBDIR=/nonexistent
+            export PKG_CONFIG_PATH="$CONTRIB_PREFIX/lib/pkgconfig"
+        fi
         if [ "$TARGET_OS" = "android" ]; then
             export ANDROID_NDK ANDROID_ABI ANDROID_API
             export ac_cv_header_sys_shm_h=no
