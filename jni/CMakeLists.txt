@@ -56,5 +56,4 @@ endif()
 
 if(WIN32)
     set_target_properties(vlc_jni PROPERTIES PREFIX "")
-    target_link_options(vlc_jni PRIVATE "-Wl,-Map=${CMAKE_BINARY_DIR}/vlc_jni.map")
 endif()

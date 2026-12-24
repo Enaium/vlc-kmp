@@ -41,12 +41,6 @@ class VlcJvmTest {
         if (System.getProperty("os.name").orEmpty().lowercase().contains("mac")) {
             add("--no-videotoolbox")
         }
-        if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
-            add("--file-logging")
-            add("--logfile=${File("build/vlc-jvm-test.log").absolutePath}")
-            add("--logmode=text")
-            add("--verbose=2")
-        }
         addAll(extra)
     }
 

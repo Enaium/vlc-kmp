@@ -20,8 +20,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdarg>
-#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -32,27 +30,6 @@
 
 namespace {
 
-#ifdef _WIN32
-static void jniTrace(const char *message) {
-    FILE *file = std::fopen("vlc-jni-trace.log", "a");
-    if (!file) return;
-    std::fputs(message, file);
-    std::fputc('\n', file);
-    std::fclose(file);
-}
-#define JNI_TRACE(message) jniTrace(message)
-static void jniVlcLog(void *, int level, const libvlc_log_t *, const char *format, va_list args) {
-    FILE *file = std::fopen("vlc-jni-trace.log", "a");
-    if (!file) return;
-    std::fprintf(file, "vlc[%d] ", level);
-    std::vfprintf(file, format, args);
-    std::fputc('\n', file);
-    std::fclose(file);
-}
-#else
-#define JNI_TRACE(message) ((void)0)
-#endif
-
 // ---------------------------------------------------------------------------
 // Statically linked libVLC API table
 // ---------------------------------------------------------------------------
@@ -62,7 +39,6 @@ static void jniVlcLog(void *, int level, const libvlc_log_t *, const char *forma
     X(libvlc_release) \
     X(libvlc_retain) \
     X(libvlc_get_version) \
-    X(libvlc_log_set) \
     X(libvlc_errmsg) \
     X(libvlc_free) \
     X(libvlc_clearerr) \
@@ -403,7 +379,6 @@ void mediaEventCallback(const libvlc_event_t *event, void *opaque) {
     if (!event || !context || !context->callback) return;
     EnvScope scope(context->vm);
     if (!scope.env) return;
-    JNI_TRACE("event env ready");
 
     jlong longValue = 0;
     jint intValue = 0;
@@ -430,7 +405,6 @@ void mediaEventCallback(const libvlc_event_t *event, void *opaque) {
 }
 
 void mediaPlayerEventCallback(const libvlc_event_t *event, void *opaque) {
-    JNI_TRACE("event enter");
     auto *context = static_cast<PlayerContext *>(opaque);
     if (!context || !context->callback) return;
     EnvScope scope(context->vm);
@@ -482,13 +456,10 @@ void mediaPlayerEventCallback(const libvlc_event_t *event, void *opaque) {
             break;
     }
 
-    JNI_TRACE("event before java");
     scope.env->CallVoidMethod(context->callback, context->onEvent,
                               static_cast<jint>(event->type), longValue, doubleValue,
                               intValue, trackType);
-    JNI_TRACE("event after java");
     if (scope.env->ExceptionCheck()) scope.env->ExceptionClear();
-    JNI_TRACE("event done");
 }
 
 void *videoLockCallback(void *opaque, void **planes) {
@@ -721,7 +692,6 @@ JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreateInstance(
         env->DeleteLocalRef(value);
     }
 
-    JNI_TRACE("nativeCreateInstance before libvlc_new");
     std::lock_guard<std::mutex> createLock(g_instanceCreateMutex);
     std::vector<const char *> argv;
     argv.reserve(storage.size());
@@ -731,10 +701,6 @@ JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreateInstance(
     libvlc_instance_t *instance = g_api.p_libvlc_new(
         static_cast<int>(argv.size()),
         argv.empty() ? nullptr : argv.data());
-    JNI_TRACE("nativeCreateInstance after libvlc_new");
-#ifdef _WIN32
-    if (instance) g_api.p_libvlc_log_set(instance, jniVlcLog, nullptr);
-#endif
     return toHandle(instance);
 }
 
@@ -953,9 +919,7 @@ JNIEXPORT jlong JNICALL Java_cn_enaium_vlc_VlcJni_nativeCreatePlayer(
     jclass cls = env->GetObjectClass(callback);
     context->onEvent = env->GetMethodID(cls, "onEvent", "(IJDII)V");
     env->DeleteLocalRef(cls);
-    JNI_TRACE("nativeCreatePlayer before new player");
     context->player = g_api.p_libvlc_media_player_new(instance);
-    JNI_TRACE("nativeCreatePlayer after new player");
     if (!context->player) {
         env->DeleteGlobalRef(context->callback);
         delete context;
@@ -995,18 +959,14 @@ JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativePlayerSetMedia(
         JNIEnv *, jobject, jlong handle, jlong mediaHandle) {
     auto *context = fromHandle<PlayerContext>(handle);
     if (!context) return;
-    JNI_TRACE("nativePlayerSetMedia");
     g_api.p_libvlc_media_player_set_media(
         context->player, fromHandle<libvlc_media_t>(mediaHandle));
-    JNI_TRACE("nativePlayerSetMedia done");
 }
 
 JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativePlayerPlay(
         JNIEnv *, jobject, jlong handle) {
     auto *context = fromHandle<PlayerContext>(handle);
-    JNI_TRACE("nativePlayerPlay before");
     if (context) g_api.p_libvlc_media_player_play(context->player);
-    JNI_TRACE("nativePlayerPlay after");
 }
 
 JNIEXPORT void JNICALL Java_cn_enaium_vlc_VlcJni_nativePlayerSetPause(
