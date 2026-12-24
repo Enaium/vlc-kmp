@@ -95,6 +95,7 @@ abstract class GenerateVlcDefTask : DefaultTask() {
 
 private fun findWindowsBash(): File? {
     val candidates = mutableListOf<File>()
+    System.getenv("RUNNER_TEMP")?.let { candidates += File(it, "msys64/usr/bin/bash.exe") }
     System.getenv("MSYS2_ROOT")?.let { candidates += File(it, "usr/bin/bash.exe") }
     System.getenv("PATH").orEmpty().split(';', ':').forEach { raw ->
         val entry = raw.trim().replace('\\', '/').trimEnd('/')

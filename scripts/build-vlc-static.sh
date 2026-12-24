@@ -248,6 +248,12 @@ if [ ! -f "$OUT_DIR/.contrib-built" ]; then
             --enable-soxr \
             --disable-gpl \
             --disable-sout
+        # Avoid picking up host liblzma headers/libs in libxml2's CMake checks
+        # on runners that happen to have liblzma-dev installed.
+        if [ "$TARGET_OS" = "linux" ] && [ -f "$CONTRIB_BUILD/toolchain.cmake" ]; then
+            printf '\nset(CMAKE_DISABLE_FIND_PACKAGE_LibLZMA ON CACHE BOOL "" FORCE)\n' \
+                >> "$CONTRIB_BUILD/toolchain.cmake"
+        fi
         # Keep the include-time PKGS scan from pulling x86_64 AMF headers.
         # libplacebo's rule invokes bare `make`; build it without a jobserver
         # first so GNU make 4.3+ does not close inherited jobserver pipes.
@@ -510,6 +516,44 @@ __attribute__((weak)) int getentropy(void *buffer, size_t length) {
     }
     close(fd);
     return 0;
+}
+EOF
+    fi
+    if [ "$TARGET_OS" = "linux" ] && [ "$TARGET_ARCH" = "x86_64" ]; then
+        cat <<'EOF'
+#include <stdint.h>
+/*
+ * GCC 13 can emit __extendhfdf2 for FFmpeg's _Float16 helper when AVX512/F16C
+ * detection differs from the Kotlin/Native GCC 8 sysroot. Provide a weak
+ * software implementation so K/N test executables link against the archive.
+ */
+__attribute__((weak)) double __extendhfdf2(_Float16 value) {
+    uint16_t h;
+    memcpy(&h, &value, sizeof(h));
+    uint64_t sign = ((uint64_t)(h & 0x8000u)) << 48;
+    uint32_t exp = (h >> 10) & 0x1fu;
+    uint32_t mant = h & 0x3ffu;
+    uint64_t bits;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            int e = -14;
+            while ((mant & 0x400u) == 0) {
+                mant <<= 1;
+                --e;
+            }
+            mant &= 0x3ffu;
+            bits = sign | ((uint64_t)(e + 1023) << 52) | ((uint64_t)mant << 42);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7ff0000000000000ULL | ((uint64_t)mant << 42);
+    } else {
+        bits = sign | ((uint64_t)(exp - 15 + 1023) << 52) | ((uint64_t)mant << 42);
+    }
+    double result;
+    memcpy(&result, &bits, sizeof(bits));
+    return result;
 }
 EOF
     fi
