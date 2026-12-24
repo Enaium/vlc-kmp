@@ -414,7 +414,7 @@ jobs:
           find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'hs_err_pid*.log' -print -exec cat {} \; || true
           find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'vlc-jvm-test.log' -print -exec tail -200 {} \; || true
           python - <<'PY'
-          import glob, os, re, struct
+          import glob, os, re, struct, subprocess
           base = os.environ.get("GITHUB_WORKSPACE", ".")
           logs = glob.glob(os.path.join(base, "build", "hs_err_pid*.log"))
           if not logs:
@@ -437,8 +437,9 @@ jobs:
           maps = glob.glob(os.path.join(base, "**", "vlc_jni.map"), recursive=True)
           print("crash rva", hex(rva), "image_base", hex(image_base), "target", hex(target), "map", maps)
           if maps:
+              raw_lines = open(maps[0], errors="ignore").readlines()
               symbols = []
-              for line in open(maps[0], errors="ignore"):
+              for line in raw_lines:
                   entry = re.match(r"\s*0x([0-9a-fA-F]+)\s+(.+)", line)
                   if entry:
                       symbols.append((int(entry.group(1), 16), entry.group(2).strip()))
@@ -450,6 +451,25 @@ jobs:
               print("nearest above:")
               for addr, name in above:
                   print(hex(addr), name)
+              print("map lines near target:")
+              for line in raw_lines:
+                  tokens = re.findall(r"0x[0-9a-fA-F]+", line)
+                  if any(abs(int(token, 16) - target) <= 0x400 for token in tokens):
+                      print(line.rstrip())
+          try:
+              result = subprocess.run(
+                  [
+                      "objdump", "-d",
+                      "--start-address=" + hex(max(0, target - 96)),
+                      "--stop-address=" + hex(target + 96),
+                      dlls[0],
+                  ],
+                  capture_output=True, text=True, timeout=30,
+              )
+              print(result.stdout)
+              print(result.stderr)
+          except Exception as error:
+              print("objdump failed:", error)
           PY
           find "$GITHUB_WORKSPACE/vlc-kmp/build/test-results" -type f -maxdepth 4 -print -exec cat {} \; 2>/dev/null | tail -200 || true
 
