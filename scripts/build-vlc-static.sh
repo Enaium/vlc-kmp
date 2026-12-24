@@ -18,7 +18,7 @@ set -euo pipefail
 # standard MSYS2 tool directories available before running any commands.
 if [ "${OS:-}" = "Windows_NT" ]; then
     export MSYSTEM="${MSYSTEM:-MINGW64}"
-    export PATH="/usr/bin:/mingw64/bin:/bin:$PATH"
+    export PATH="/mingw64/bin:/usr/bin:/bin:$PATH"
 fi
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
