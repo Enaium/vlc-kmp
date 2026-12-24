@@ -409,10 +409,48 @@ jobs:
 
       - name: Show JVM crash log
         if: failure()
-        shell: bash
+        shell: msys2 {0}
         run: |
           find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'hs_err_pid*.log' -print -exec cat {} \; || true
           find "$GITHUB_WORKSPACE" -maxdepth 4 -name 'vlc-jvm-test.log' -print -exec tail -200 {} \; || true
+          python - <<'PY'
+          import glob, os, re, struct
+          base = os.environ.get("GITHUB_WORKSPACE", ".")
+          logs = glob.glob(os.path.join(base, "build", "hs_err_pid*.log"))
+          if not logs:
+              raise SystemExit
+          text = open(logs[0], errors="ignore").read()
+          match = re.search(r"\[vlc_jni\.dll\+0x([0-9a-fA-F]+)\]", text)
+          if not match:
+              raise SystemExit
+          rva = int(match.group(1), 16)
+          dlls = glob.glob(os.path.join(base, "jni", "jvm", "windows-x86_64", "build", "**", "vlc_jni.dll"), recursive=True)
+          if not dlls:
+              raise SystemExit
+          with open(dlls[0], "rb") as handle:
+              header = handle.read(0x1000)
+          pe = struct.unpack_from("<I", header, 0x3c)[0]
+          optional = pe + 24
+          magic = struct.unpack_from("<H", header, optional)[0]
+          image_base = struct.unpack_from("<Q" if magic == 0x20b else "<I", header, optional + 24)[0]
+          target = image_base + rva
+          maps = glob.glob(os.path.join(base, "**", "vlc_jni.map"), recursive=True)
+          print("crash rva", hex(rva), "image_base", hex(image_base), "target", hex(target), "map", maps)
+          if maps:
+              symbols = []
+              for line in open(maps[0], errors="ignore"):
+                  entry = re.match(r"\s*0x([0-9a-fA-F]+)\s+(.+)", line)
+                  if entry:
+                      symbols.append((int(entry.group(1), 16), entry.group(2).strip()))
+              below = sorted(s for s in symbols if s[0] <= target)[-12:]
+              above = sorted(s for s in symbols if s[0] > target)[:5]
+              print("nearest below:")
+              for addr, name in below:
+                  print(hex(addr), name)
+              print("nearest above:")
+              for addr, name in above:
+                  print(hex(addr), name)
+          PY
           find "$GITHUB_WORKSPACE/vlc-kmp/build/test-results" -type f -maxdepth 4 -print -exec cat {} \; 2>/dev/null | tail -200 || true
 
   test-android:
