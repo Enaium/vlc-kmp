@@ -577,7 +577,7 @@ const char *const *__imp___sys_errlist = vlc_compat_sys_errlist;
  * MSVCRT dllimports while Kotlin/Native's older sysroot only exports plain
  * functions from libmingwex; the linker rejects the import references even
  * though the implementations exist. Same for strndup, which MSYS2 detects
- * during configure but the K/N sysroot lacks. Provide weak local wrappers and
+ * during configure but the K/N sysroot lacks. Provide local wrappers and
  * the expected import pointers so both JNI and Kotlin/Native link cleanly.
  */
 extern void *malloc(size_t);
@@ -586,7 +586,7 @@ extern int fgetc(void *);
 extern int fputc(int, void *);
 extern int *_errno(void);
 
-__attribute__((weak)) char *strndup(const char *src, size_t limit) {
+char *strndup(const char *src, size_t limit) {
     size_t length = 0;
     while (length < limit && src[length] != '\0') {
         length++;
@@ -600,15 +600,15 @@ __attribute__((weak)) char *strndup(const char *src, size_t limit) {
     return copy;
 }
 
-__attribute__((weak)) int _getc_nolock(void *stream) {
+int _getc_nolock(void *stream) {
     return fgetc(stream);
 }
 
-__attribute__((weak)) int _putc_nolock(int c, void *stream) {
+int _putc_nolock(int c, void *stream) {
     return fputc(c, stream);
 }
 
-__attribute__((weak)) int _set_errno(int value) {
+int _set_errno(int value) {
     int *current = _errno();
     if (current != NULL) {
         *current = value;
@@ -616,15 +616,15 @@ __attribute__((weak)) int _set_errno(int value) {
     return 0;
 }
 
-__attribute__((weak)) int (*__imp__getc_nolock)(void *) = _getc_nolock;
-__attribute__((weak)) int (*__imp__putc_nolock)(int, void *) = _putc_nolock;
-__attribute__((weak)) int (*__imp__set_errno)(int) = _set_errno;
+int (*__imp__getc_nolock)(void *) = _getc_nolock;
+int (*__imp__putc_nolock)(int, void *) = _putc_nolock;
+int (*__imp__set_errno)(int) = _set_errno;
 
 /*
  * Newer VLC contrib winpthread headers route timed calls through the
  * *64 time entry points, but Kotlin/Native's bundled winpthread library only
  * exports the unsuffixed 64-bit time_t variants. On x86_64 Windows their
- * timespec layouts match, so weak forwarding is sufficient.
+ * timespec layouts match, so direct forwarding is sufficient.
  */
 extern int clock_gettime(int, void *);
 extern int clock_settime(int, const void *);
@@ -637,34 +637,34 @@ extern int pthread_mutex_timedlock(void *, const void *);
 extern int pthread_rwlock_timedrdlock(void *, const void *);
 extern int pthread_rwlock_timedwrlock(void *, const void *);
 
-__attribute__((weak)) int clock_gettime64(int clockid, void *tp) {
+int clock_gettime64(int clockid, void *tp) {
     return clock_gettime(clockid, tp);
 }
-__attribute__((weak)) int clock_settime64(int clockid, const void *tp) {
+int clock_settime64(int clockid, const void *tp) {
     return clock_settime(clockid, tp);
 }
-__attribute__((weak)) int clock_getres64(int clockid, void *res) {
+int clock_getres64(int clockid, void *res) {
     return clock_getres(clockid, res);
 }
-__attribute__((weak)) int clock_nanosleep64(int clockid, int flags, const void *request, void *remain) {
+int clock_nanosleep64(int clockid, int flags, const void *request, void *remain) {
     return clock_nanosleep(clockid, flags, request, remain);
 }
-__attribute__((weak)) int nanosleep64(const void *request, void *remain) {
+int nanosleep64(const void *request, void *remain) {
     return nanosleep(request, remain);
 }
-__attribute__((weak)) int pthread_cond_timedwait64(void *cond, void *mutex, const void *abstime) {
+int pthread_cond_timedwait64(void *cond, void *mutex, const void *abstime) {
     return pthread_cond_timedwait(cond, mutex, abstime);
 }
-__attribute__((weak)) int pthread_cond_timedwait64_relative_np(void *cond, void *mutex, const void *abstime) {
+int pthread_cond_timedwait64_relative_np(void *cond, void *mutex, const void *abstime) {
     return pthread_cond_timedwait_relative_np(cond, mutex, abstime);
 }
-__attribute__((weak)) int pthread_mutex_timedlock64(void *mutex, const void *abstime) {
+int pthread_mutex_timedlock64(void *mutex, const void *abstime) {
     return pthread_mutex_timedlock(mutex, abstime);
 }
-__attribute__((weak)) int pthread_rwlock_timedrdlock64(void *rwlock, const void *abstime) {
+int pthread_rwlock_timedrdlock64(void *rwlock, const void *abstime) {
     return pthread_rwlock_timedrdlock(rwlock, abstime);
 }
-__attribute__((weak)) int pthread_rwlock_timedwrlock64(void *rwlock, const void *abstime) {
+int pthread_rwlock_timedwrlock64(void *rwlock, const void *abstime) {
     return pthread_rwlock_timedwrlock(rwlock, abstime);
 }
 /* C11 timespec_get maps to the UCRT _timespec64_get entry point. */
