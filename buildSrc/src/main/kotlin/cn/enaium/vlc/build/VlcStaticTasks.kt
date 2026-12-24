@@ -40,10 +40,7 @@ abstract class BuildVlcStaticTask @Inject constructor(
         val script = scriptFile.get().asFile
         val slugValue = slug.get()
         val windowsBash = if (System.getProperty("os.name").lowercase().contains("win")) {
-            listOfNotNull(
-                System.getenv("MSYS2_ROOT")?.let { File(it, "usr/bin/bash.exe") },
-                File("C:/msys64/usr/bin/bash.exe"),
-            ).firstOrNull { it.isFile }
+            findWindowsBash()
         } else {
             null
         }
@@ -94,4 +91,29 @@ abstract class GenerateVlcDefTask : DefaultTask() {
         out.parentFile?.mkdirs()
         out.writeText(def)
     }
+}
+
+private fun findWindowsBash(): File? {
+    val candidates = mutableListOf<File>()
+    System.getenv("MSYS2_ROOT")?.let { candidates += File(it, "usr/bin/bash.exe") }
+    System.getenv("PATH").orEmpty().split(';', ':').forEach { raw ->
+        val entry = raw.trim().replace('\\', '/').trimEnd('/')
+        if (entry.isEmpty()) return@forEach
+        val lower = entry.lowercase()
+        val root = when {
+            lower.endsWith("/usr/bin") -> entry.dropLast("/usr/bin".length)
+            lower.endsWith("/mingw64/bin") -> entry.dropLast("/mingw64/bin".length)
+            else -> return@forEach
+        }
+        val windowsRoot = if (root.length >= 2 && root[0] == '/' && root[1].isLetter()) {
+            root[1].uppercaseChar() + ":" + root.substring(2)
+        } else {
+            root
+        }
+        if (windowsRoot.isNotEmpty()) {
+            candidates += File(windowsRoot, "usr/bin/bash.exe")
+        }
+    }
+    candidates += File("C:/msys64/usr/bin/bash.exe")
+    return candidates.firstOrNull { it.isFile }
 }

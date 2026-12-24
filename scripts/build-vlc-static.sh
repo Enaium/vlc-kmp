@@ -19,11 +19,6 @@ set -euo pipefail
 if [ "${OS:-}" = "Windows_NT" ]; then
     export MSYSTEM="${MSYSTEM:-MINGW64}"
     export PATH="/usr/bin:/mingw64/bin:/bin:$PATH"
-    echo "DEBUG PATH=$PATH" >&2
-    command -v flex >&2 || true
-    command -v pkg-config >&2 || true
-    ls -l /usr/bin/flex* /mingw64/bin/flex* 2>&1 >&2 || true
-    flex --version >&2 || echo "DEBUG flex failed: $?" >&2
 fi
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
