@@ -192,7 +192,7 @@ CONTRIB_PREFIX="$OUT_DIR/contrib"
 VLC_BUILD="$OUT_DIR/vlc-build"
 VLC_PREFIX="$OUT_DIR/vlc-prefix"
 ARCHIVE="$OUT_DIR/libvlc-full-static.a"
-ARCHIVE_FORMAT="lgpl-2.1-plugins-v1"
+ARCHIVE_FORMAT="lgpl-2.1-plugins-v2"
 ARCHIVE_STAMP="$OUT_DIR/.archive-format"
 CONFIG_CMAKE="$OUT_DIR/cmake/vlc-static.cmake"
 LINK_FLAGS="$OUT_DIR/linker-options.txt"
@@ -624,6 +624,30 @@ int _set_errno(int value) {
 int (*__imp__getc_nolock)(void *) = _getc_nolock;
 int (*__imp__putc_nolock)(int, void *) = _putc_nolock;
 int (*__imp__set_errno)(int) = _set_errno;
+
+/*
+ * Current MSYS2 MinGW headers import atoll from the CRT, while Kotlin/Native's
+ * older sysroot only provides the plain libmingwex symbol. Keep an import
+ * pointer with a self-contained decimal parser so VLC objects link cleanly.
+ */
+static long long vlc_compat_atoll(const char *text) {
+    long long value = 0;
+    int negative = 0;
+    while (*text == ' ' || *text == '\t' || *text == '\n'
+        || *text == '\r' || *text == '\v' || *text == '\f') {
+        text++;
+    }
+    if (*text == '+' || *text == '-') {
+        negative = (*text == '-');
+        text++;
+    }
+    while (*text >= '0' && *text <= '9') {
+        value = value * 10 + (*text - '0');
+        text++;
+    }
+    return negative ? -value : value;
+}
+long long (*__imp_atoll)(const char *) = vlc_compat_atoll;
 
 /*
  * Newer VLC contrib winpthread headers route timed calls through the
