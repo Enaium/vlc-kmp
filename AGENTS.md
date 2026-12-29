@@ -6,7 +6,7 @@
 the `vlc/` git submodule at
 `6de05adcbaf2e8b85fe86aad4169393098628119`. Artifact versions use
 `<kmp-version>-fixed.<libvlc-version>`; the current version is
-`1.0.1-fixed.3.0.24`, defined in root `build.gradle.kts`. Bump the left-hand
+`1.0.2-fixed.3.0.24`, defined in root `build.gradle.kts`. Bump the left-hand
 revision when publishing a new build.
 
 The user-facing README must stay focused on usage and public API. Build,
@@ -59,7 +59,12 @@ everything from the pinned submodule and merges it into one archive per target:
   --disable-vlc`), with a generated static module table (`vlc_static_modules`);
 - optional utility filter/visualization modules are pruned like VLC's official
   static build; on Linux and Windows the C++ `adaptive` plugin is also skipped
-  because it references libstdc++ symbols newer than K/N's GCC 8/9 sysroots.
+  because it references libstdc++ symbols newer than K/N's GCC 8/9 sysroots;
+- the combined archive must stay LGPL-2.1-or-later: contrib is built with
+  `--disable-gpl --disable-sout`, and the module-table loop rejects every
+  plugin without the embedded LGPL-2.1-or-later license string. Do not add
+  GPL packages or modules (x264/x265, GPL logger modules, etc.), and keep the
+  project notices/sources available for LGPL compliance.
 
 Outputs live under `build/vlc-static/<slug>/`:
 
@@ -291,6 +296,9 @@ action: `./gradlew :vlc-kmp:publishWasmNpm` with `-Pnpm.publish.key=<token>`,
   it.
 - Preserve the static archive's weak compatibility symbols and symbol-binding
   flags; they are required for K/N sysroot and Linux JNI links.
+- Keep the distributed bindings, JNI bridge and embedded static VLC archive
+  LGPL-2.1-or-later. The static module table deliberately excludes GPL-only
+  VLC plugins; do not reintroduce them.
 - UI changes must be checked in the real example surface (headless native/JVM
   player and browser bundle) in addition to tests.
 - Run the narrowest Gradle tasks covering a change; after final edits, verify

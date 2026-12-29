@@ -188,8 +188,8 @@ mavenPublishing {
 
         licenses {
             license {
-                name.set("GPL-2.0-or-later")
-                url.set("https://www.gnu.org/licenses/gpl-2.0.html")
+                name.set("LGPL-2.1-or-later")
+                url.set("https://www.gnu.org/licenses/lgpl-2.1.html")
                 distribution.set("repo")
             }
         }
@@ -252,7 +252,7 @@ val assembleWasmNpm by tasks.registering {
               "name": "@enaium/vlc-kmp",
               "version": "$npmPackageVersion",
               "description": "Kotlin/Wasm HTMLMediaElement backend for the vlc-kmp API",
-              "license": "GPL-2.0-or-later",
+              "license": "LGPL-2.1-or-later",
               "author": "Enaium",
               "type": "module",
               "keywords": ["vlc", "libvlc", "kotlin", "wasm", "video", "browser"],

@@ -4,7 +4,7 @@ Kotlin Multiplatform bindings for **libVLC 3.0.24**
 (`6de05adcbaf2e8b85fe86aad4169393098628119`), with one public API across
 desktop, Android and the browser.
 
-Library version: **`1.0.1-fixed.3.0.24`**
+Library version: **`1.0.2-fixed.3.0.24`**
 (`<kmp-version>-fixed.<libvlc-version>`).
 
 Native and JVM bindings use the libVLC C ABI; `js` and `wasmJs` implement the
@@ -79,7 +79,7 @@ engine.close()
 ### Android
 
 ```kotlin
-implementation("cn.enaium.vlc:vlc-kmp:1.0.1-fixed.3.0.24")
+implementation("cn.enaium.vlc:vlc-kmp:1.0.2-fixed.3.0.24")
 ```
 
 The Android JNI AAR contains one self-contained `libvlc_jni.so` for each ABI
@@ -118,7 +118,7 @@ backend:
 ## Versioning
 
 Artifacts use `<kmp-version>-fixed.<libvlc-version>`, for example
-`1.0.1-fixed.3.0.24`: `1.0.1` is this KMP module's version and `3.0.24` is the
+`1.0.2-fixed.3.0.24`: `1.0.2` is this KMP module's version and `3.0.24` is the
 pinned libVLC release.
 
 ## Limitations
@@ -133,8 +133,15 @@ pinned libVLC release.
 
 ## License
 
-The Kotlin bindings and JNI bridge are licensed under **GPL-2.0-or-later**;
-see `LICENSE`. The `vlc` source tree retains its upstream licenses (libVLC is
-LGPL-2.1-or-later; VLC modules and embedded codecs may be GPL/LGPL). When
-redistributing embedded libVLC artifacts, comply with those licenses and ship
-the required notices.
+The Kotlin bindings, JNI bridge and example player are licensed under
+**LGPL-2.1-or-later**; see `LICENSE`. The `vlc` source tree retains its
+upstream licenses: libVLC core is LGPL-2.1-or-later (see `vlc/COPYING.LIB`);
+individual VLC modules and embedded third-party codecs retain their upstream
+licenses.
+
+Static libVLC builds in this repository are LGPL-only: contrib dependencies
+are built with `--disable-gpl`, and GPL-licensed VLC modules (such as
+x264/x265 encoders, logger, control interfaces and several filters/demuxers)
+are excluded when the combined static archive is created. When redistributing
+embedded libVLC artifacts, comply with LGPL-2.1-or-later, including its
+relinking/source availability requirements, and ship the required notices.

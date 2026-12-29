@@ -10,7 +10,8 @@
 #   linker-options.txt
 #
 # The static module table is compiled into the archive so libVLC registers
-# every plugin without loading shared objects at runtime.
+# every plugin without loading shared objects at runtime. Only LGPL-2.1-or-
+# later plugins are included; VLC's GPL modules are omitted from the archive.
 
 set -euo pipefail
 
@@ -191,10 +192,14 @@ CONTRIB_PREFIX="$OUT_DIR/contrib"
 VLC_BUILD="$OUT_DIR/vlc-build"
 VLC_PREFIX="$OUT_DIR/vlc-prefix"
 ARCHIVE="$OUT_DIR/libvlc-full-static.a"
+ARCHIVE_FORMAT="lgpl-2.1-plugins-v1"
+ARCHIVE_STAMP="$OUT_DIR/.archive-format"
 CONFIG_CMAKE="$OUT_DIR/cmake/vlc-static.cmake"
 LINK_FLAGS="$OUT_DIR/linker-options.txt"
 
-if [ -f "$ARCHIVE" ] && [ -f "$LINK_FLAGS" ] && [ -f "$CONFIG_CMAKE" ] && [ "${VLC_STATIC_FORCE:-0}" != "1" ]; then
+if [ -f "$ARCHIVE" ] && [ -f "$LINK_FLAGS" ] && [ -f "$CONFIG_CMAKE" ] \
+    && [ "$(cat "$ARCHIVE_STAMP" 2>/dev/null || true)" = "$ARCHIVE_FORMAT" ] \
+    && [ "${VLC_STATIC_FORCE:-0}" != "1" ]; then
     echo "VLC static archive is up to date: $ARCHIVE"
     exit 0
 fi
@@ -787,6 +792,7 @@ EOF
 } > "$STATIC_C"
 
 PLUGIN_SYMBOLS=()
+SKIPPED_NON_LGPL=""
 while IFS= read -r -d '' plugin; do
     base="$(basename "$plugin" .a)"
     module="${base#lib}"
@@ -794,6 +800,15 @@ while IFS= read -r -d '' plugin; do
     case " $REMOVED_MODULES " in
         *" $module "*) continue ;;
     esac
+
+    # Every VLC plugin exports its license string through VLC_META_EXPORT.
+    # Keep the combined static archive LGPL-2.1-or-later by including only
+    # plugins that explicitly declare the LGPL license. This drops GPL-2.0-
+    # or-later modules such as x264/x265 encoders, logger, control and filters.
+    if ! LC_ALL=C grep -aqF 'GNU Lesser General Public License, version 2.1 or later' "$plugin"; then
+        SKIPPED_NON_LGPL="$SKIPPED_NON_LGPL $module"
+        continue
+    fi
 
     symbol=""
     # Darwin's nm prefixes C symbols with '_'; ELF and PE-COFF do not.
@@ -813,6 +828,10 @@ while IFS= read -r -d '' plugin; do
     printf 'int %s(int (*)(void *, void *, int, ...), void *);\n' "$symbol" >> "$STATIC_C"
     PLUGIN_SYMBOLS+=("$symbol")
 done < <(find "$PLUGIN_DIR" -name '*.a' -type f -print0 | sort -z)
+
+if [ -n "$SKIPPED_NON_LGPL" ]; then
+    echo "Excluded non-LGPL VLC plugins:$SKIPPED_NON_LGPL" >&2
+fi
 
 if [ "${#PLUGIN_SYMBOLS[@]}" -eq 0 ]; then
     echo "no static VLC plugins found in $PLUGIN_DIR" >&2
@@ -939,4 +958,5 @@ set(VLC_STATIC_LINK_LIBRARIES "$LINK_TOKENS_SEMI")
 EOF
 
 touch "$OUT_DIR/.built"
+printf '%s\n' "$ARCHIVE_FORMAT" > "$ARCHIVE_STAMP"
 echo "Built static VLC for $TARGET: $ARCHIVE"

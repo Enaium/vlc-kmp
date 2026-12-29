@@ -10,7 +10,7 @@ plugins {
 allprojects {
     group = "cn.enaium.vlc"
     // Artifact version: <kmp-version>-fixed.<pinned-upstream-version>.
-    val kmpVersion = "1.0.1"
+    val kmpVersion = "1.0.2"
     val vlcVersion = "3.0.24"
     version = "$kmpVersion-fixed.$vlcVersion"
 }
